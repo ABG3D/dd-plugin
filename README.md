@@ -46,39 +46,90 @@ The toolhead then returns to where it started, shifted by the new tool's offset,
 
 If the extruder is below `min_extrude_temp`, the lock moves use `FORCE_MOVE` instead. That needs `enable_force_move: True` under `[force_move]`, or a hot hotend.
 
-## Shared extruder
+## Shared extruder, one heater per hotend
 
-All hotends `T0`..`Tn` feed from **one extruder that never leaves the toolhead**: `shared_extruder` (default `extruder`). Do not define `[extruder1]`, `[extruder2]`, ... for the hotends. A tool change never switches motion queues: it keeps `ACTIVATE_EXTRUDER EXTRUDER=<shared_extruder>` (and switches back if something else changed it), and the lock and unlock moves run on that extruder.
+All hotends `T0`..`Tn` feed from **one extruder stepper that never leaves the toolhead**: `shared_extruder` (default `extruder`). Each hotend has its **own heater, thermistor and heater fan**. A tool change never switches motion queues: it keeps `ACTIVATE_EXTRUDER EXTRUDER=<shared_extruder>` (and switches back if something else changed it). Extrusion and the lock and unlock moves always run on that extruder.
 
-What changes with the hotend:
+### Hardware sections (`printer.cfg`)
 
-- **Offsets.** Each tool's calibrated XYZ offset, stored in `dragonsnest.cfg`, is applied with `SET_GCODE_OFFSET` on every change.
-- **Heater.** By default T0, and any hotend without its own heater, uses the shared extruder's heater, wired through the toolhead. A hotend with its own `[heater_generic hotend_t<n>]` uses that heater automatically; `heater:` in its `[dragons_den T<n>]` section picks any other heater.
-- **Heater handoff.** When the two hotends use different heaters, the incoming hotend is heated to the outgoing hotend's target while it is still docked. Once docked, the outgoing hotend drops to its `standby_temp` (default off). The change then waits until the new hotend is within `temp_tolerance` (`wait_for_temp`).
-- **Temperature commands.** `M104` / `M109` (and `M104 T<n>`) set the heater of the active hotend, or of `T<n>` (`redirect_temp_commands`), so the slicer's temperatures reach the right heater.
-- **Pressure advance and retraction.** `SET_PRESSURE_ADVANCE EXTRUDER=<shared_extruder>` and `SET_RETRACTION` (with `[firmware_retraction]`) apply the hotend's own values on every change, a hand swap or `DD_SET_ACTIVE_TOOL`. A hotend without its own value gets the shared extruder's configured values.
+`[extruder]` is the full extruder: the shared stepper pins plus T0's heater and thermistor. `[extruder1]`..`[extruderN]` are **heater-only** sections. Klipper accepts an `[extruderN]` without `step_pin` / `dir_pin` / `enable_pin`, so the stepper pins are defined once and there is no duplicate-pin error. Dragons Den refuses to start if a hotend's `[extruderN]` has its own stepper. Each heater gets its own `[heater_fan]`.
+
+```ini
+[extruder]                      # T0 heater + the shared stepper
+step_pin: EBBCan:PD0
+dir_pin: !EBBCan:PD1
+enable_pin: !EBBCan:PD2
+microsteps: 16
+rotation_distance: 22.6789511
+gear_ratio: 50:10
+nozzle_diameter: 0.400
+filament_diameter: 1.750
+heater_pin: EBBCan:PB13
+sensor_type: ATC Semitec 104NT-4-R025H42G
+sensor_pin: EBBCan:PA3
+control: pid
+pid_Kp: 26.213
+pid_Ki: 1.304
+pid_Kd: 131.721
+min_temp: 0
+max_temp: 300
+min_extrude_temp: 170
+
+[heater_fan hotend_fan]
+pin: EBBCan:PA0
+heater: extruder
+
+[extruder1]                     # T1: heater + thermistor only, no stepper pins
+nozzle_diameter: 0.400
+filament_diameter: 1.750
+heater_pin: EBBCan:PB12
+sensor_type: ATC Semitec 104NT-4-R025H42G
+sensor_pin: EBBCan:PA4
+control: pid
+pid_Kp: 26.213
+pid_Ki: 1.304
+pid_Kd: 131.721
+min_temp: 0
+max_temp: 300
+min_extrude_temp: 170
+
+[heater_fan hotend_fan1]
+pin: EBBCan:PA1
+heater: extruder1
+```
+
+### Tool mapping (`dragonsnest.cfg`)
 
 ```ini
 [dragons_den]
 shared_extruder: extruder
 
 [dragons_den T0]
-pressure_advance: 0.040
+tool_number: 0
+extruder: extruder              # shared motion
+heater: extruder                # T0's heater
+fan: hotend_fan
 
 [dragons_den T1]
-heater: hotend_t1               # default when [heater_generic hotend_t1] exists
+tool_number: 1
+extruder: extruder              # shared motion
+heater: extruder1               # T1's heater-only section
+fan: hotend_fan1
 pressure_advance: 0.055
-retract_length: 0.6
 standby_temp: 150
-
-[heater_generic hotend_t1]
-# heater_pin, sensor_type, sensor_pin, control, max_temp ...
-
-[extruder]
-min_extrude_temp: 0             # needed when a hotend has its own heater
 ```
 
-Klipper checks `min_extrude_temp` against the extruder's own heater. When a hotend has its own `heater_generic`, set `min_extrude_temp: 0` under `[extruder]`: the tool change waits for the hotend's heater instead. `DD_SET_TOOL_PARAMS TOOL=1 PRESSURE_ADVANCE=0.05 STANDBY_TEMP=150` changes these values live and saves them to the `[dragons_den T1]` section of `dragonsnest.cfg`.
+The `[dragons_den T<n>]` sections are optional. Without one, T0 uses `extruder` and `hotend_fan`. Tn uses `extruder<n>` if it exists (else `[heater_generic hotend_t<n>]`, else the shared extruder's heater), and `hotend_fan<n>` if it exists. `extruder:` must name the shared extruder, `tool_number:` must match the section, and the fan must watch that hotend's heater. Otherwise Klipper stops with a config error that says what to fix.
+
+### What changes with the hotend
+
+- **Offsets.** Each tool's calibrated XYZ offset, stored in `dragonsnest.cfg`, is applied with `SET_GCODE_OFFSET` on every change.
+- **Temperature commands.** `M104` / `M109` without `T` set the **active hotend's** heater (`extruder1` while T1 is on), even though `extruder` stays the active motion extruder. `M104 T<n>` sets `T<n>`'s heater (`redirect_temp_commands`).
+- **`min_extrude_temp`.** Extrusion on the shared extruder is checked against the active hotend's heater, so T1 can print while T0's heater is off, and a cold T1 can't extrude. Lock and unlock moves are checked against the hotend being locked; if it is cold they use `FORCE_MOVE` (needs `enable_force_move: True` under `[force_move]`).
+- **Heater handoff.** When the two hotends use different heaters, the incoming hotend is heated to the outgoing hotend's target while it is still docked. Once docked, the outgoing hotend drops to its `standby_temp` (default off). The change then waits until the new hotend is within `temp_tolerance` (`wait_for_temp`).
+- **Pressure advance and retraction.** `SET_PRESSURE_ADVANCE EXTRUDER=<shared_extruder>` and `SET_RETRACTION` (with `[firmware_retraction]`) apply the hotend's own values on every change, a hand swap or `DD_SET_ACTIVE_TOOL`. A hotend without its own value gets the shared extruder's configured values.
+
+`DD_SET_TOOL_PARAMS TOOL=1 HEATER=extruder1 FAN=hotend_fan1 PRESSURE_ADVANCE=0.05` changes these live and saves them to the `[dragons_den T1]` section of `dragonsnest.cfg`. The panel's **Hotends** card does the same for the heater and fan.
 
 ## Toolhead and dock sensors
 
@@ -189,7 +240,8 @@ The panel polls Klipper once a second and sends every action as a G-code command
 |---|---|
 | **Wizard** (while one runs) | Mirrors the open action prompt: instructions, jog buttons, Accept/OK/Save, Cancel |
 | **Paper Z-Test (TESTZ)** (while Klipper's manual probe is active) | Current Z, `TESTZ` −1/−0.1/−0.05/−0.01 and +0.01/+0.05/+0.1/+1, Accept, Abort |
-| **Attached Tool** | Large live indicator: `T0`..`Tn`, `None`, `Detached` or `Error` (sensors disagree), with badges for the toolhead sensor and every dock sensor (`seated`, `empty` or `n/a`). With dock sensors off, the dock badges are hidden and an **Active Tool Override** selector (`None`, `T0`..`Tn`) appears |
+| **Attached Tool** | Large live indicator: `T0`..`Tn`, `None`, `Detached` or `Error` (sensors disagree), with badges for the toolhead sensor and every dock sensor (`seated`, `empty` or `n/a`), and the attached hotend's heater temperature / target and fan speed. With dock sensors off, the dock badges are hidden and an **Active Tool Override** selector (`None`, `T0`..`Tn`) appears |
+| **Hotends** | One row per hotend: its heater, live temperature / target, heater fan and fan speed, with inputs to change the heater and `heater_fan` (saved to `[dragons_den Tn]` with `DD_SET_TOOL_PARAMS`) |
 | **Tool Control & Status** | `T0`..`Tn` quick select, Dock Active Tool, Home All, active tool, homed axes, position, dock sensor / dock / offset table, set the attached tool without motion |
 | **Dock Calibration** | Calibrate All Docks, Calibrate T0..Tn (one tool each), Test Slow Dock; shows the front-dock limit and `+Y` clearance |
 | **Offset Calibration** | Calibrate Offsets and Paper Z-Test for the selected tool, plus the controls of the running `probe_type` only: the USB camera live view (crosshair, Z-focus circle, 0.01 / 0.05 / 0.1 / 1.0 mm jog, Save), or the sexball or eddy instructions |
@@ -240,7 +292,10 @@ Per-hotend options go in an optional `[dragons_den T<n>]` section:
 
 | Option | Default | Description |
 |---|---|---|
-| `heater` | `hotend_t<n>` if that heater exists, else the shared extruder's heater | Heater of this hotend |
+| `tool_number` | from the section name | Optional; must match `T<n>` |
+| `extruder` | `shared_extruder` | Motion extruder; must be the shared extruder |
+| `heater` | T0: `extruder`; Tn: `extruder<n>`, else `hotend_t<n>`, else the shared extruder's heater | Heater of this hotend (a heater-only `[extruderN]` or a `heater_generic`) |
+| `fan` | `hotend_fan` (T0) / `hotend_fan<n>` when defined | `[heater_fan <name>]` of this hotend; must watch its heater |
 | `pressure_advance` / `smooth_time` | shared extruder's values | Applied with `SET_PRESSURE_ADVANCE` on pickup |
 | `retract_length` / `retract_speed` / `unretract_extra_length` / `unretract_speed` | `[firmware_retraction]` values | Applied with `SET_RETRACTION` on pickup |
 | `standby_temp` | `0` | Target of this hotend's heater once docked (only when the next hotend uses a different heater) |
@@ -318,7 +373,7 @@ The printer prompt shows the same jog and Save controls if you'd rather stay in 
 | `DD_PAPER_TEST [TOOL=n]` | Z-only offset by manual paper test (T0 first) |
 | `DD_CAMERA_SAVE` | Save during usb_camera calibration |
 | `DD_SET_CONFIG [OPTION=value ...]` | Write `[dragons_den]` options to `dragonsnest.cfg` (restart to apply). Accepts every option in the Settings card, e.g. `DD_SET_CONFIG PROBE_TYPE=eddy EDDY_XY_TARGET=120,130 CAMERA_URL="/webcam/?action=stream"` or `DD_SET_CONFIG DOCK_SENSORS_ENABLED=False TOOLHEAD_SENSOR_PIN=^PG11 DOCK_SENSOR_PIN_T0=none`. `=none` unsets an optional value |
-| `DD_SET_TOOL_PARAMS TOOL=n [HEATER=] [PRESSURE_ADVANCE=] [SMOOTH_TIME=] [RETRACT_LENGTH=] [RETRACT_SPEED=] [UNRETRACT_EXTRA_LENGTH=] [UNRETRACT_SPEED=] [STANDBY_TEMP=]` | Change a hotend's heater and tuning. Applied at once if it is on the toolhead, and saved to `[dragons_den Tn]` in `dragonsnest.cfg`; `=none` unsets a value |
+| `DD_SET_TOOL_PARAMS TOOL=n [HEATER=] [FAN=] [PRESSURE_ADVANCE=] [SMOOTH_TIME=] [RETRACT_LENGTH=] [RETRACT_SPEED=] [UNRETRACT_EXTRA_LENGTH=] [UNRETRACT_SPEED=] [STANDBY_TEMP=]` | Change a hotend's heater and tuning. Applied at once if it is on the toolhead, and saved to `[dragons_den Tn]` in `dragonsnest.cfg`; `=none` unsets a value |
 | `DD_JOG [X=] [Y=] [Z=]` / `DD_JOG_STEP STEP=` | Wizard jogging |
 | `DD_STATUS` | Print docks, offsets, active tool and sensor states |
 | `DD_ABORT` | Close the running wizard |
@@ -342,6 +397,7 @@ The tests mock Klipper's `printer`, `gcode`, `toolhead` (with step-counting step
 - all three offset modes and the paper Z-test
 - tool change kinematics and test docking
 - the shared extruder: every tool's lock moves and pressure advance on the one extruder, no extruder switching, per-hotend offsets, heater mapping and handoff, retraction, `M104`/`M109` redirection, `DD_SET_TOOL_PARAMS`
+- multi-hotend setups: `[extruder]` with the stepper plus heater-only `[extruder1]`/`[extruder2]`, per-hotend `[heater_fan]`, `min_extrude_temp` checked on the active hotend, rejected `[extruderN]` with a stepper, mismatched fans and non-shared `extruder:`
 - toolhead and dock sensors: hand-attachment detection, ambiguous states, checked docks and pickups, detachment mid-print
 - `dock_sensors_enabled` on and off: dock pins skipped, toolhead-only tracking, manual override, saving to `dragonsnest.cfg`
 - `dragonsnest.cfg` persistence and settings saving

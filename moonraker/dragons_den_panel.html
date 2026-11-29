@@ -133,6 +133,7 @@
         <div class="big"><svg class="dd-icon"><use href="#dd-nozzle"/></svg><span id="tool-big">?</span></div>
         <div>
           <div id="tool-desc">Waiting for Klipper…</div>
+          <div class="row" id="active-hotend"></div>
           <div class="row" id="sensor-badges"></div>
           <!-- Without dock sensors a hand swap cannot be identified: set it here -->
           <div class="row hidden" id="override-row">
@@ -143,6 +144,21 @@
         </div>
       </div>
       <div class="v-alert error hidden" id="detach-alert"></div>
+    </div>
+  </section>
+
+  <!-- Per-hotend heater / fan: live state and [dragons_den Tn] mapping -->
+  <section class="v-card wide" id="card-hotends">
+    <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Hotends</h2>
+    <div class="v-card-text">
+      <div class="hint" id="shared-extruder">All hotends share one extruder.</div>
+      <table>
+        <thead><tr><th>Tool</th><th>Heater</th><th>Temp / Target</th><th>Heater fan</th><th>Configure heater / fan</th></tr></thead>
+        <tbody id="hotend-table"></tbody>
+      </table>
+      <datalist id="heater-list"></datalist>
+      <datalist id="fan-list"></datalist>
+      <div class="hint">Saves to <code>[dragons_den Tn]</code> in dragonsnest.cfg with DD_SET_TOOL_PARAMS and applies at once. Heaters are the heater-only <code>[extruderN]</code> sections; fans are <code>[heater_fan …]</code> sections.</div>
     </div>
   </section>
 
@@ -409,8 +425,14 @@
   // ---- Status polling ----
   async function poll() {
     try {
-      const res = await api('/printer/objects/query?dragons_den&toolhead=position,homed_axes&manual_probe&webhooks');
+      const res = await api('/printer/objects/query?dragons_den&toolhead=position,homed_axes&manual_probe&webhooks&heaters=available_heaters');
       st = res.status;
+      if (!poll.fans) {
+        try {
+          const objs = (await api('/printer/objects/list')).objects || [];
+          poll.fans = objs.filter(o => o.startsWith('heater_fan ')).map(o => o.slice(11));
+        } catch (e) {}
+      }
       render();
     } catch (e) {
       $('chip-klippy').textContent = 'Klipper: ' + e.message;
@@ -460,6 +482,68 @@
       : docksOn ? 'A hotend is seated but the dock sensors do not identify it, or they contradict the active tool. Check the tools, or set the attached tool below.'
                 : 'Dock sensors are off, so a hotend attached by hand cannot be identified. Select it with Active Tool Override.';
     $('override-row').classList.toggle('hidden', docksOn && $('dock-sensors-toggle').checked);
+    const ah = $('active-hotend'); ah.innerHTML = '';
+    const h = active >= 0 ? (dd.tools || {})['T' + active] : null;
+    if (h) {
+      ah.appendChild(el('span', { className: 'v-chip text-primary', textContent: h.heater + ' ' + tempText(h) }));
+      ah.appendChild(el('span', { className: fanClass(h), textContent: fanText(h) }));
+    }
+  }
+
+  function num1(v) { return v === null || v === undefined ? '–' : Number(v).toFixed(1); }
+  function tempText(h) { return num1(h.temperature) + ' / ' + num1(h.target) + ' °C'; }
+  function fanText(h) {
+    if (!h.fan) return 'no heater fan';
+    return h.fan + ' ' + (h.fan_speed === null || h.fan_speed === undefined ? '?' : Math.round(h.fan_speed * 100) + '%');
+  }
+  function fanClass(h) { return 'v-chip' + (!h.fan ? '' : h.fan_speed > 0 ? ' text-success' : ''); }
+
+  function renderHotends(dd) {
+    const tools = dd.tools || {}, n = dd.tool_count, active = dd.active_tool;
+    $('shared-extruder').textContent = 'All hotends share the [' + (dd.shared_extruder || 'extruder') +
+      '] stepper for filament and lock moves; each hotend has its own heater and heater fan.';
+    const fill = (id, items) => {
+      const dl = $(id), want = items.join('|');
+      if (dl.dataset.items === want) return;
+      dl.dataset.items = want; dl.innerHTML = '';
+      items.forEach(v => dl.appendChild(el('option', { value: v })));
+    };
+    fill('heater-list', (st.heaters || {}).available_heaters || []);
+    fill('fan-list', poll.fans || []);
+    const tbody = $('hotend-table');
+    for (let i = 0; i < n; i++) {
+      const h = tools['T' + i] || {};
+      let row = tbody.querySelector('tr[data-tool="' + i + '"]');
+      if (!row) {
+        const heater = el('input', { className: 'hotend-heater', style: 'width:9em', placeholder: 'extruder' + (i || '') });
+        heater.setAttribute('list', 'heater-list');
+        const fan = el('input', { className: 'hotend-fan', style: 'width:9em', placeholder: 'hotend_fan' + (i || '') });
+        fan.setAttribute('list', 'fan-list');
+        const save = btn('Save', 'primary');
+        save.onclick = () => {
+          const hv = heater.value.trim(), fv = fan.value.trim();
+          heater.dataset.dirty = fan.dataset.dirty = '';
+          gcode('DD_SET_TOOL_PARAMS TOOL=' + i + (hv ? ' HEATER=' + hv : '') + ' FAN=' + (fv || 'none'));
+        };
+        heater.oninput = fan.oninput = (ev) => { ev.target.dataset.dirty = '1'; };
+        row = el('tr', { dataset: { tool: i } }, [
+          el('td', { className: 'hotend-tool' }), el('td', { className: 'hotend-heater-name' }),
+          el('td', { className: 'hotend-temp' }), el('td', { className: 'hotend-fan-state' }),
+          el('td', {}, [el('div', { className: 'row', style: 'margin:0' }, [heater, fan, save])]),
+        ]);
+        tbody.appendChild(row);
+      }
+      row.querySelector('.hotend-tool').textContent = 'T' + i + (i === active ? ' ●' : '');
+      row.querySelector('.hotend-heater-name').textContent = h.heater || '–';
+      row.querySelector('.hotend-temp').textContent = tempText(h);
+      const fs = row.querySelector('.hotend-fan-state'); fs.innerHTML = '';
+      fs.appendChild(el('span', { className: fanClass(h), textContent: fanText(h) }));
+      for (const [cls, v] of [['.hotend-heater', h.heater], ['.hotend-fan', h.fan]]) {
+        const inp = row.querySelector(cls);
+        if (!inp.dataset.dirty && document.activeElement !== inp) inp.value = v || '';
+      }
+    }
+    tbody.querySelectorAll('tr[data-tool]').forEach(r => { if (Number(r.dataset.tool) >= n) r.remove(); });
   }
 
   function render() {
@@ -487,6 +571,7 @@
       (s.front_dock_max_y === null || s.front_dock_max_y === undefined ? '< middle of Y travel' : '≤ ' + s.front_dock_max_y) +
       ' · clearance +' + s.clear_y_dist + ' mm';
     renderIndicator(dd);
+    renderHotends(dd);
 
     // Calibration controls of the running probe_type only
     document.querySelectorAll('[data-probe-cal]').forEach(e => e.classList.toggle('hidden', e.dataset.probeCal !== dd.probe_type));

@@ -321,9 +321,8 @@ class FakeToolhead:
             if not self.mins[i] <= target[i] <= self.maxs[i]:
                 raise CommandError("Move out of range: %s" % target)
         if target[3] != cur[3]:
-            ext = self.printer.lookup_object('extruder')
-            if not ext.heater.can_extrude:
-                raise CommandError("Extrude below minimum temp")
+            # Klipper: the active extruder vets every move with E
+            self.get_extruder().check_move(target)
         for i, s in enumerate(self.kin.steppers):
             d = target[i] - s.cmd_pos
             s.cmd_pos = target[i]
@@ -406,11 +405,19 @@ class FakeHeaters:
 
 
 class FakeExtruder:
-    def __init__(self, name='extruder'):
+    """[extruder]: stepper=False models a heater-only [extruderN] section
+    (no step_pin / dir_pin / enable_pin), which Klipper allows."""
+    def __init__(self, name='extruder', stepper=True):
         self.name = name
         self.heater = FakeHeater(name)
+        self.extruder_stepper = object() if stepper else None
         self.pressure_advance = 0.025
         self.smooth_time = 0.04
+
+    def check_move(self, move, ea_index=3):
+        # Same test as klippy/kinematics/extruder.py check_move
+        if not self.heater.can_extrude:
+            raise CommandError("Extrude below minimum temp")
 
     def get_name(self):
         return self.name
@@ -422,6 +429,16 @@ class FakeExtruder:
         return {'pressure_advance': self.pressure_advance,
                 'smooth_time': self.smooth_time,
                 'target': self.heater.target}
+
+
+class FakeHeaterFan:
+    """[heater_fan <name>]"""
+    def __init__(self, heaters=('extruder',)):
+        self.heater_names = list(heaters)
+        self.speed = 0.
+
+    def get_status(self, eventtime):
+        return {'speed': self.speed, 'rpm': None}
 
 
 class FakeFirmwareRetraction:
@@ -532,8 +549,13 @@ class FakePrinter:
         self.objects['heater_generic ' + name] = heater
         return heater
 
-    def add_extruder(self, name):
-        ext = FakeExtruder(name)
+    def add_heater_fan(self, name, heaters=('extruder',)):
+        fan = FakeHeaterFan(heaters)
+        self.objects['heater_fan ' + name] = fan
+        return fan
+
+    def add_extruder(self, name, stepper=True):
+        ext = FakeExtruder(name, stepper)
         self.heaters.add(ext.heater)
         self.objects[name] = ext
         return ext

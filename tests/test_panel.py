@@ -415,6 +415,8 @@ def test_panel_page_has_all_controls():
         "/server/files/config/.theme/custom.css",
         "Enable Dock Sensors", "DOCK_SENSORS_ENABLED=", "dock_sensor_pin_t",
         "Active Tool Override", "override-tool",
+        "hotend-table", "DD_SET_TOOL_PARAMS TOOL=", "HEATER=", "FAN=",
+        "heaters=available_heaters", "heater_fan ", "fan_speed",
     ]:
         assert needle in html, needle
     assert "DRAGONS_" not in html

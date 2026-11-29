@@ -1239,7 +1239,7 @@ def test_set_tool_params_saves_and_applies(tmp_path):
     g.run("DD_SET_TOOL_PARAMS TOOL=1 PRESSURE_ADVANCE=none")
     assert den.tools[1].pressure_advance is None
     assert "#pressure_advance:" in (tmp_path / "dragonsnest.cfg").read_text()
-    with pytest.raises(CommandError, match="unknown heater"):
+    with pytest.raises(CommandError, match="heater 'bogus' not found"):
         g.run("DD_SET_TOOL_PARAMS TOOL=1 HEATER=bogus")
     with pytest.raises(CommandError, match="no tool parameters"):
         g.run("DD_SET_TOOL_PARAMS TOOL=1")
@@ -1250,3 +1250,183 @@ def test_bad_tool_section_name(tmp_path):
     with pytest.raises(ConfigError):
         dragons_den.load_config_prefix(
             FakeConfig(printer, {}, name="dragons_den hotend"))
+
+
+######################################################################
+# Multi-hotend: [extruder] with the stepper + T0 heater, heater-only
+# [extruder1]..[extruderN], one [heater_fan hotend_fan*] per hotend
+######################################################################
+
+def multi_hotend(n=3, fans=True):
+    """printer.cfg of the documented pattern, for make_shared(setup=)."""
+    def setup(printer):
+        if fans:
+            printer.add_heater_fan('hotend_fan', ('extruder',))
+        for t in range(1, n):
+            printer.add_extruder('extruder%d' % (t,), stepper=False)
+            if fans:
+                printer.add_heater_fan('hotend_fan%d' % (t,),
+                                       ('extruder%d' % (t,),))
+    return setup
+
+
+def tool_sections(n=3):
+    return {t: {'tool_number': t, 'extruder': 'extruder',
+                'heater': 'extruder' if t == 0 else 'extruder%d' % (t,),
+                'fan': 'hotend_fan' if t == 0 else 'hotend_fan%d' % (t,)}
+            for t in range(n)}
+
+
+def test_multi_hotend_mapping(tmp_path):
+    printer, den = make_shared(tmp_path, setup=multi_hotend(),
+                               tools=tool_sections())
+    tools = den.get_status()['tools']
+    for t, heater, fan in ((0, 'extruder', 'hotend_fan'),
+                           (1, 'extruder1', 'hotend_fan1'),
+                           (2, 'extruder2', 'hotend_fan2')):
+        assert tools['T%d' % t]['heater'] == heater
+        assert tools['T%d' % t]['fan'] == fan
+        assert tools['T%d' % t]['extruder'] == 'extruder'
+
+
+def test_multi_hotend_defaults_without_tool_sections(tmp_path):
+    """[extruderN] and [heater_fan hotend_fanN] are picked up by name."""
+    _, den = make_shared(tmp_path, setup=multi_hotend())
+    assert [den.tools[t].heater for t in range(3)] == [
+        'extruder', 'extruder1', 'extruder2']
+    assert [den.tools[t].fan for t in range(3)] == [
+        'hotend_fan', 'hotend_fan1', 'hotend_fan2']
+
+
+def test_multi_hotend_motion_stays_on_shared_extruder(tmp_path):
+    printer, den = make_shared(tmp_path, setup=multi_hotend(),
+                               tools=tool_sections())
+    g = printer.gcode
+    g.scripts.clear()
+    for tool in (1, 2, 0, 1):
+        g.run("T%d" % (tool,))
+        assert printer.toolhead.active_extruder == 'extruder'
+    text = " ".join(g.scripts)
+    assert "ACTIVATE_EXTRUDER" not in text
+    assert "EXTRUDER=extruder1" not in text and "EXTRUDER=extruder2" not in text
+    assert all("EXTRUDER=extruder " in s for s in g.scripts
+               if s.startswith("SET_PRESSURE_ADVANCE"))
+    # lock / unlock are E moves on the toolhead's (shared) extruder
+    assert {m[0][3] for m in printer.toolhead.moves} <= {0., -3.}
+
+
+def test_multi_hotend_extrude_check_uses_active_hotend(tmp_path):
+    printer, den = make_shared(tmp_path, setup=multi_hotend(),
+                               tools=tool_sections())
+    th, heaters = printer.toolhead, printer.heaters
+    t0 = heaters.lookup_heater('extruder')
+    t1 = heaters.lookup_heater('extruder1')
+    printer.gcode.run("DD_SET_ACTIVE_TOOL TOOL=1")
+    # T0's heater cold, T1's hot: T1 may extrude on the shared extruder
+    t0.can_extrude, t1.can_extrude = False, True
+    th.manual_move([None, None, None, 5.], 5.)
+    assert th.e == 5.
+    assert printer.extruder.heater is t0        # restored after the check
+    # T1 cold: blocked although T0 is hot
+    t0.can_extrude, t1.can_extrude = True, False
+    with pytest.raises(CommandError, match="Extrude below minimum temp"):
+        th.manual_move([None, None, None, 6.], 5.)
+    printer.gcode.run("DD_SET_ACTIVE_TOOL TOOL=0")
+    th.manual_move([None, None, None, 6.], 5.)
+    assert th.e == 6.
+
+
+def test_multi_hotend_lock_moves_check_moving_hotend(tmp_path):
+    printer, den = make_shared(tmp_path, setup=multi_hotend(),
+                               tools=tool_sections())
+    heaters = printer.heaters
+    # T0 (docking) hot, T1 (picked up) cold: unlock is an E move,
+    # lock falls back to FORCE_MOVE on the shared extruder
+    heaters.lookup_heater('extruder1').can_extrude = False
+    printer.gcode.run("T1")
+    assert printer.force_moves == [('extruder', 3.)]
+    es = [0.] + [m[0][3] for m in printer.toolhead.moves]
+    assert [b - a for a, b in zip(es, es[1:]) if b != a] == [-3.]
+
+
+def test_multi_hotend_temp_commands(tmp_path):
+    printer, den = make_shared(tmp_path, setup=multi_hotend(),
+                               tools=tool_sections())
+    g, heaters = printer.gcode, printer.heaters
+    g.run("DD_SET_ACTIVE_TOOL TOOL=2")
+    heaters.calls.clear()
+    g.run("M104 S210")          # slicer: active hotend
+    g.run("M109 S215")
+    g.run("M104 T1 S180")       # explicit tool
+    g.run("M104 T0 S170")
+    assert heaters.calls == [('extruder2', 210., False),
+                             ('extruder2', 215., True),
+                             ('extruder1', 180., False),
+                             ('extruder', 170., False)]
+
+
+def test_multi_hotend_heater_handoff(tmp_path):
+    printer, den = make_shared(tmp_path, setup=multi_hotend(),
+                               tools=tool_sections())
+    heaters = printer.heaters
+    heaters.lookup_heater('extruder').target = 245.
+    heaters.calls.clear()
+    printer.gcode.run("T2")
+    assert heaters.calls[:2] == [('extruder2', 245., False),
+                                 ('extruder', 0., False)]
+    assert printer.temp_waits == [('extruder2', 243.)]
+
+
+def test_multi_hotend_status_has_temps_and_fans(tmp_path):
+    printer, den = make_shared(tmp_path, setup=multi_hotend(),
+                               tools=tool_sections())
+    printer.heaters.lookup_heater('extruder1').target = 200.
+    printer.objects['heater_fan hotend_fan1'].speed = 1.
+    t1 = den.get_status()['tools']['T1']
+    assert t1['target'] == 200. and t1['temperature'] == 200.
+    assert t1['fan_speed'] == 1.
+    assert den.get_status()['tools']['T0']['fan_speed'] == 0.
+
+
+def test_hotend_heater_with_stepper_rejected(tmp_path):
+    """[extruder1] must be heater-only: its stepper would duplicate the
+    shared extruder's pins."""
+    def setup(printer):
+        printer.add_extruder('extruder1', stepper=True)
+    with pytest.raises(ConfigError, match=r"\[extruder1\] has its own stepper"):
+        make_shared(tmp_path, setup=setup)
+
+
+def test_tool_extruder_must_be_shared(tmp_path):
+    with pytest.raises(ConfigError, match="all hotends share"):
+        make_shared(tmp_path, setup=multi_hotend(),
+                    tools={1: {'extruder': 'extruder1'}})
+
+
+def test_tool_number_must_match_section(tmp_path):
+    with pytest.raises(ConfigError, match="tool_number"):
+        make_shared(tmp_path, setup=multi_hotend(),
+                    tools={1: {'tool_number': 2}})
+
+
+def test_fan_must_watch_tool_heater(tmp_path):
+    with pytest.raises(ConfigError, match="watches extruder1"):
+        make_shared(tmp_path, setup=multi_hotend(),
+                    tools={2: {'fan': 'hotend_fan1'}})
+    with pytest.raises(ConfigError, match="heater_fan 'nope' not found"):
+        make_shared(tmp_path, setup=multi_hotend(), tools={1: {'fan': 'nope'}})
+
+
+def test_set_tool_params_heater_and_fan(tmp_path):
+    printer, den = make_shared(tmp_path, setup=multi_hotend(fans=False))
+    printer.add_heater_fan('fan_a', ('extruder1', 'extruder2'))
+    g = printer.gcode
+    g.run("DD_SET_TOOL_PARAMS TOOL=2 HEATER=extruder1 FAN=fan_a")
+    assert (den.tools[2].heater, den.tools[2].fan) == ('extruder1', 'fan_a')
+    section = (tmp_path / "dragonsnest.cfg").read_text().split(
+        "[dragons_den T2]", 1)[1]
+    assert "heater: extruder1" in section and "fan: fan_a" in section
+    with pytest.raises(CommandError, match="watches"):
+        g.run("DD_SET_TOOL_PARAMS TOOL=2 HEATER=extruder")
+    g.run("DD_SET_TOOL_PARAMS TOOL=2 FAN=none")
+    assert den.tools[2].fan is None
