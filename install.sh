@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # Dragons Den installer
 #
-# Symlinks the Klipper module and the Moonraker component from this repository
-# into Klipper and Moonraker, copies the dragonsnest.cfg template into the
-# printer config folder (only if none exists yet), adds the "Dragons Den"
-# entry to Mainsail's sidebar (<config>/.theme/navi.json + custom.css, merged
-# with any existing content), and restarts the services.
+# Symlinks the Klipper modules and the Moonraker component from this
+# repository into Klipper and Moonraker, creates <config>/dragons-den/ and
+# copies the dragonsnest.cfg template into it (only if none exists yet; an
+# older <config>/dragonsnest.cfg is moved there and the printer.cfg include
+# updated), adds the "Dragons Den" entry to Mainsail's sidebar
+# (<config>/.theme/navi.json + custom.css, merged with any existing content),
+# and restarts the services.
 #
 # Usage: ./install.sh [-k klipper_dir] [-m moonraker_dir] [-c config_dir]
 #                     [-n] [-s] [-u]
 #   -n  do not restart services
 #   -s  skip the Mainsail sidebar entry
-#   -u  uninstall (remove symlinks and sidebar entry; dragonsnest.cfg is kept)
+#   -u  uninstall (remove symlinks and sidebar entry; dragons-den/ is kept)
 set -euo pipefail
 
 SRCDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,7 +25,7 @@ UNINSTALL=0
 THEME=1
 
 usage() {
-    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
 }
 
@@ -45,6 +47,10 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 
 KLIPPER_LINK="$KLIPPER_PATH/klippy/extras/dragons_den.py"
+KLIPPER_TOOL_LINK="$KLIPPER_PATH/klippy/extras/dd_tool.py"
+NEST_DIR="$CONFIG_PATH/dragons-den"
+NEST_FILE="$NEST_DIR/dragonsnest.cfg"
+NEST_INCLUDE="[include dragons-den/dragonsnest.cfg]"
 MOONRAKER_LINK="$MOONRAKER_PATH/moonraker/components/dragons_den.py"
 
 # Keep Klipper/Moonraker git trees clean so update_manager does not flag them
@@ -89,9 +95,9 @@ restart_services() {
 }
 
 if [ "$UNINSTALL" -eq 1 ]; then
-    rm -f "$KLIPPER_LINK" "$MOONRAKER_LINK"
+    rm -f "$KLIPPER_LINK" "$KLIPPER_TOOL_LINK" "$MOONRAKER_LINK"
     theme uninstall
-    echo "Removed Dragons Den symlinks. $CONFIG_PATH/dragonsnest.cfg was kept."
+    echo "Removed Dragons Den symlinks. $NEST_DIR was kept."
     restart_services
     exit 0
 fi
@@ -103,6 +109,9 @@ fi
 
 link_file "$SRCDIR/klippy/extras/dragons_den.py" "$KLIPPER_LINK"
 git_exclude "$KLIPPER_PATH" "klippy/extras/dragons_den.py"
+# [dd_tool T<n>] sections are loaded from klippy/extras/dd_tool.py
+link_file "$SRCDIR/klippy/extras/dd_tool.py" "$KLIPPER_TOOL_LINK"
+git_exclude "$KLIPPER_PATH" "klippy/extras/dd_tool.py"
 
 if [ -d "$MOONRAKER_PATH/moonraker/components" ]; then
     link_file "$SRCDIR/moonraker/dragons_den.py" "$MOONRAKER_LINK"
@@ -111,20 +120,45 @@ else
     echo "Moonraker not found at $MOONRAKER_PATH; skipping the camera page component (use -m)."
 fi
 
+# Point printer.cfg's include at dragons-den/ (backup kept)
+fix_include() {
+    local cfg="$CONFIG_PATH/printer.cfg"
+    [ -f "$cfg" ] || return 0
+    grep -q '^\[include dragonsnest\.cfg\]' "$cfg" || return 0
+    cp "$cfg" "$cfg.dd-backup"
+    sed 's|^\[include dragonsnest\.cfg\]|[include dragons-den/dragonsnest.cfg]|' \
+        "$cfg.dd-backup" > "$cfg"
+    echo "Updated the include in $cfg (backup: printer.cfg.dd-backup)"
+}
+
 if [ -d "$CONFIG_PATH" ]; then
-    if [ -e "$CONFIG_PATH/dragonsnest.cfg" ]; then
-        echo "Keeping existing $CONFIG_PATH/dragonsnest.cfg"
+    mkdir -p "$NEST_DIR"
+    OLD_NEST="$CONFIG_PATH/dragonsnest.cfg"
+    if [ -e "$NEST_FILE" ]; then
+        echo "Keeping existing $NEST_FILE"
+        if [ -e "$OLD_NEST" ]; then
+            mv "$OLD_NEST" "$OLD_NEST.old"
+            echo "Renamed the old $OLD_NEST to dragonsnest.cfg.old"
+        fi
+    elif [ -e "$OLD_NEST" ]; then
+        mv "$OLD_NEST" "$NEST_FILE"
+        echo "Moved $OLD_NEST to $NEST_FILE"
     else
         # Copied, not linked: dragons_den writes to this file, and writes into
         # the repository would block Moonraker updates.
-        cp "$SRCDIR/config/dragonsnest.cfg" "$CONFIG_PATH/dragonsnest.cfg"
-        echo "Copied dragonsnest.cfg to $CONFIG_PATH"
+        cp "$SRCDIR/dragons-den/dragonsnest.cfg" "$NEST_FILE"
+        echo "Copied dragonsnest.cfg to $NEST_DIR"
     fi
+    fix_include
 else
-    echo "Config folder $CONFIG_PATH not found; copy config/dragonsnest.cfg yourself (use -c)."
+    echo "Config folder $CONFIG_PATH not found; copy dragons-den/dragonsnest.cfg yourself (use -c)."
 fi
 
 theme install
 
 restart_services
-echo "Dragons Den installed. Add [include dragonsnest.cfg] to printer.cfg."
+if [ -f "$CONFIG_PATH/printer.cfg" ] && grep -qF "$NEST_INCLUDE" "$CONFIG_PATH/printer.cfg"; then
+    echo "Dragons Den installed."
+else
+    echo "Dragons Den installed. Add $NEST_INCLUDE to printer.cfg."
+fi

@@ -9,7 +9,14 @@ from fake_klipper import (CommandError, ConfigError, FakeConfig, FakePrinter,
                           make_module)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TEMPLATE = os.path.join(ROOT, "config", "dragonsnest.cfg")
+TEMPLATE = os.path.join(ROOT, "dragons-den", "dragonsnest.cfg")
+
+
+def nest_path(tmp_path):
+    """dragons-den/dragonsnest.cfg next to printer.cfg (folder created)"""
+    folder = tmp_path / "dragons-den"
+    folder.mkdir(exist_ok=True)
+    return folder / "dragonsnest.cfg"
 
 BASE_OPTIONS = {
     'tool_count': 2,
@@ -29,12 +36,50 @@ def make(tmp_path, new_api=True, ready=True, **options):
     return printer, den
 
 
+def read_cfg(path):
+    """Parse dragonsnest.cfg the way Klipper would: {section: {opt: val}}"""
+    import configparser
+    cp = configparser.ConfigParser(inline_comment_prefixes=('#',),
+                                   strict=False, interpolation=None)
+    cp.read(str(path))
+    return {sec: dict(cp[sec]) for sec in cp.sections()}
+
+
+def restart_from_file(tmp_path, ready=True, setup=None):
+    """Start Klipper again from what dragons-den/dragonsnest.cfg holds:
+    [dragons_den] and every [dd_tool Tn] section."""
+    cfg = read_cfg(nest_path(tmp_path))
+    printer = FakePrinter(str(tmp_path / "printer.cfg"))
+    if setup:
+        setup(printer)
+    # Hardware sections of the file: heater-only [extruderN], heater fans
+    for sec, opts in cfg.items():
+        if sec.startswith("extruder") and sec != "extruder":
+            printer.add_extruder(sec, stepper='step_pin' in opts)
+        elif sec.startswith("heater_fan "):
+            printer.add_heater_fan(sec.split()[1],
+                                   [h.strip() for h in opts['heater']
+                                    .split(',')])
+    printer.configfile.config = cfg
+    for sec, opts in cfg.items():
+        if sec.startswith("dd_tool "):
+            printer.add_object(sec, dragons_den.load_config_prefix(
+                FakeConfig(printer, opts, name=sec)))
+    opts = dict(BASE_OPTIONS)
+    opts.update(cfg.get('dragons_den', {}))
+    den = dragons_den.load_config(FakeConfig(printer, opts))
+    printer.send_event("klippy:connect")
+    if ready:
+        printer.send_event("klippy:ready")
+    return printer, den
+
+
 def approx3(values):
     return pytest.approx(list(values), abs=1e-6)
 
 
 def reload_state(tmp_path):
-    return dragons_den.NestStore(str(tmp_path / "dragonsnest.cfg")).load()
+    return dragons_den.NestStore(str(nest_path(tmp_path))).load()
 
 
 ######################################################################
@@ -47,7 +92,7 @@ def test_defaults(tmp_path):
     assert den.lock_retract_dist == 3.0
     assert den.clear_y_dist == 70.0
     assert den.state.active_tool == -1
-    assert den.nest.path == str(tmp_path / "dragonsnest.cfg")
+    assert den.nest.path == str(nest_path(tmp_path))
 
 
 @pytest.mark.parametrize("options", [
@@ -101,7 +146,7 @@ def test_store_roundtrip(tmp_path):
 
 
 def test_store_preserves_user_config(tmp_path):
-    path = tmp_path / "dragonsnest.cfg"
+    path = nest_path(tmp_path)
     shutil.copy(TEMPLATE, str(path))
     original = path.read_text()
     store = dragons_den.NestStore(str(path))
@@ -119,7 +164,7 @@ def test_store_preserves_user_config(tmp_path):
 def test_store_follows_symlink(tmp_path):
     real = tmp_path / "real.cfg"
     real.write_text("[dragons_den]\ntool_count: 2\n")
-    link = tmp_path / "dragonsnest.cfg"
+    link = nest_path(tmp_path)
     os.symlink(str(real), str(link))
     state = dragons_den.NestState()
     state.active_tool = 1
@@ -129,7 +174,7 @@ def test_store_follows_symlink(tmp_path):
 
 
 def test_corrupt_state_is_config_error(tmp_path):
-    (tmp_path / "dragonsnest.cfg").write_text(
+    nest_path(tmp_path).write_text(
         "[dragons_den]\n\n%s\n#~# [state]\n#~# active_tool = abc\n"
         % dragons_den.STATE_MARKER)
     with pytest.raises(ConfigError):
@@ -137,7 +182,7 @@ def test_corrupt_state_is_config_error(tmp_path):
 
 
 def test_state_survives_restart(tmp_path):
-    shutil.copy(TEMPLATE, str(tmp_path / "dragonsnest.cfg"))
+    shutil.copy(TEMPLATE, str(nest_path(tmp_path)))
     printer, den = make(tmp_path, tool_count=3)
     g = printer.gcode
     g.run("DD_SET_OFFSET TOOL=2 X=0.5 Y=-0.25 Z=0.1")
@@ -966,35 +1011,34 @@ def test_tool_changes_without_dock_sensors(tmp_path, monkeypatch):
 
 
 def test_set_config_sensor_options_persist(tmp_path):
-    import configparser
-    nest = tmp_path / "dragonsnest.cfg"
+    nest = nest_path(tmp_path)
     shutil.copy(TEMPLATE, str(nest))
     printer, den = make(tmp_path, tool_count=3)
     printer.gcode.run("DD_SET_CONFIG DOCK_SENSORS_ENABLED=False"
                       " TOOLHEAD_SENSOR_PIN=^PG11"
                       " DOCK_SENSOR_PIN_T0=^PG12"
                       " DOCK_SENSOR_PIN_T1=!toolboard:PB5")
-    cp = configparser.ConfigParser(inline_comment_prefixes=('#',))
-    cp.read(str(nest))
-    section = dict(cp['dragons_den'])
+    cfg = read_cfg(nest)
+    section = cfg['dragons_den']
     assert section['dock_sensors_enabled'] == 'False'
     assert section['toolhead_sensor_pin'] == '^PG11'
-    assert section['dock_sensor_pin_t0'] == '^PG12'
-    assert section['dock_sensor_pin_t1'] == '!toolboard:PB5'
+    # Dock pins live in each hotend's own section
+    assert 'dock_sensor_pin_t0' not in section
+    assert cfg['dd_tool T0']['dock_sensor_pin'] == '^PG12'
+    assert cfg['dd_tool T1']['dock_sensor_pin'] == '!toolboard:PB5'
     # After a restart Klipper loads them: dock pins kept but not used
-    opts = dict(BASE_OPTIONS)
-    opts.update({k: v for k, v in section.items()})
-    printer2 = FakePrinter(str(tmp_path / "printer.cfg"))
-    den2 = dragons_den.load_config(FakeConfig(printer2, opts))
+    printer2, den2 = restart_from_file(tmp_path, ready=False)
     assert den2.dock_sensors_enabled is False
+    assert den2.dock_sensor_pins == {0: '^PG12', 1: '!toolboard:PB5'}
     assert set(printer2.objects['buttons'].callbacks) == {'^PG11'}
     # Turn them back on, clear a pin
     printer.gcode.run("DD_SET_CONFIG DOCK_SENSORS_ENABLED=on"
                       " DOCK_SENSOR_PIN_T1=none")
-    cp = configparser.ConfigParser(inline_comment_prefixes=('#',))
-    cp.read(str(nest))
-    assert cp['dragons_den']['dock_sensors_enabled'] == 'True'
-    assert 'dock_sensor_pin_t1' not in cp['dragons_den']
+    cfg = read_cfg(nest)
+    assert cfg['dragons_den']['dock_sensors_enabled'] == 'True'
+    assert 'dock_sensor_pin' not in cfg['dd_tool T1']
+    printer3, den3 = restart_from_file(tmp_path, ready=False)
+    assert set(printer3.objects['buttons'].callbacks) == {'^PG11', '^PG12'}
 
 
 @pytest.mark.parametrize("params", [
@@ -1020,7 +1064,7 @@ def make_shared(tmp_path, tool_count=3, tools=None, setup=None, **options):
     if setup:
         setup(printer)
     for tool, values in (tools or {}).items():
-        name = "dragons_den T%d" % (tool,)
+        name = "dd_tool T%d" % (tool,)
         printer.add_object(name, dragons_den.load_config_prefix(
             FakeConfig(printer, values, name=name)))
     den = dragons_den.load_config(FakeConfig(printer, opts))
@@ -1231,17 +1275,17 @@ def test_set_tool_params_saves_and_applies(tmp_path):
           " HEATER=hotend_t2")
     assert printer.extruder.pressure_advance == 0.05
     assert den.tools[1].heater == 'hotend_t2'
-    text = (tmp_path / "dragonsnest.cfg").read_text()
-    section = text.split("[dragons_den T1]", 1)[1]
+    text = nest_path(tmp_path).read_text()
+    section = text.split("[dd_tool T1]", 1)[1]
     assert "pressure_advance: 0.05" in section
     assert "standby_temp: 160" in section
     assert "heater: hotend_t2" in section
     g.run("DD_SET_TOOL_PARAMS TOOL=1 PRESSURE_ADVANCE=none")
     assert den.tools[1].pressure_advance is None
-    assert "#pressure_advance:" in (tmp_path / "dragonsnest.cfg").read_text()
+    assert "#pressure_advance:" in nest_path(tmp_path).read_text()
     with pytest.raises(CommandError, match="heater 'bogus' not found"):
         g.run("DD_SET_TOOL_PARAMS TOOL=1 HEATER=bogus")
-    with pytest.raises(CommandError, match="no tool parameters"):
+    with pytest.raises(CommandError, match="no hotend settings"):
         g.run("DD_SET_TOOL_PARAMS TOOL=1")
 
 
@@ -1249,7 +1293,7 @@ def test_bad_tool_section_name(tmp_path):
     printer = FakePrinter(str(tmp_path / "printer.cfg"))
     with pytest.raises(ConfigError):
         dragons_den.load_config_prefix(
-            FakeConfig(printer, {}, name="dragons_den hotend"))
+            FakeConfig(printer, {}, name="dd_tool hotend"))
 
 
 ######################################################################
@@ -1423,10 +1467,251 @@ def test_set_tool_params_heater_and_fan(tmp_path):
     g = printer.gcode
     g.run("DD_SET_TOOL_PARAMS TOOL=2 HEATER=extruder1 FAN=fan_a")
     assert (den.tools[2].heater, den.tools[2].fan) == ('extruder1', 'fan_a')
-    section = (tmp_path / "dragonsnest.cfg").read_text().split(
-        "[dragons_den T2]", 1)[1]
+    section = nest_path(tmp_path).read_text().split(
+        "[dd_tool T2]", 1)[1]
     assert "heater: extruder1" in section and "fan: fan_a" in section
     with pytest.raises(CommandError, match="watches"):
         g.run("DD_SET_TOOL_PARAMS TOOL=2 HEATER=extruder")
     g.run("DD_SET_TOOL_PARAMS TOOL=2 FAN=none")
     assert den.tools[2].fan is None
+
+
+######################################################################
+# dragons-den/dragonsnest.cfg: complete, self-contained hotend sections
+######################################################################
+
+def from_template(tmp_path):
+    shutil.copy(TEMPLATE, str(nest_path(tmp_path)))
+    return restart_from_file(tmp_path)
+
+
+def test_template_has_complete_hotend_sections():
+    cfg = read_cfg(TEMPLATE)
+    heater_keys = {'nozzle_diameter', 'filament_diameter', 'heater_pin',
+                   'sensor_type', 'sensor_pin', 'min_temp', 'max_temp',
+                   'max_power', 'min_extrude_temp', 'control', 'pid_kp',
+                   'pid_ki', 'pid_kd'}
+    stepper = {'step_pin', 'dir_pin', 'enable_pin'}
+    assert heater_keys | stepper <= set(cfg['extruder'])
+    assert heater_keys <= set(cfg['extruder1'])
+    assert not stepper & set(cfg['extruder1'])     # heater-only
+    for fan, heater in (('hotend_fan', 'extruder'),
+                        ('hotend_fan1', 'extruder1')):
+        sec = cfg['heater_fan ' + fan]
+        assert {'pin', 'max_power', 'heater', 'heater_temp'} <= set(sec)
+        assert sec['heater'] == heater
+    for t, heater, fan in ((0, 'extruder', 'hotend_fan'),
+                           (1, 'extruder1', 'hotend_fan1')):
+        sec = cfg['dd_tool T%d' % t]
+        assert sec == dict(sec, tool_number=str(t), extruder='extruder',
+                           heater=heater, fan=fan)
+    assert int(cfg['dragons_den']['tool_count']) == 2
+
+
+def test_template_boots(tmp_path):
+    printer, den = from_template(tmp_path)
+    assert den.nest.path == str(nest_path(tmp_path))
+    assert [den.tools[t].heater for t in (0, 1)] == ['extruder', 'extruder1']
+    assert [den.tools[t].fan for t in (0, 1)] == ['hotend_fan', 'hotend_fan1']
+    assert den.config_conflicts == []
+
+
+def test_docks_and_offsets_saved_in_tool_sections(tmp_path):
+    printer, den = from_template(tmp_path)
+    nest = nest_path(tmp_path)
+    den.state.docks = {0: [50., 10., None], 1: [120.25, 10.5, 42.]}
+    printer.gcode.run("DD_SET_OFFSET TOOL=1 X=0.125 Y=-0.25 Z=0.05")
+    cfg = read_cfg(nest)
+    t0, t1 = cfg['dd_tool T0'], cfg['dd_tool T1']
+    assert (t0['dock_x'], t0['dock_y']) == ('50', '10')
+    assert 'dock_z' not in t0
+    assert (t0['offset_x'], t0['offset_y'], t0['offset_z']) == ('0', '0', '0')
+    assert (t1['dock_x'], t1['dock_y'], t1['dock_z']) == ('120.25', '10.5',
+                                                          '42')
+    assert (t1['offset_x'], t1['offset_y'], t1['offset_z']) == (
+        '0.125', '-0.25', '0.05')
+    text = nest.read_text()
+    # Written in place: comments and other sections kept, no duplicates
+    assert "#   Switch triggered while T0 sits in its dock" in text
+    assert text.count("\n[dd_tool T1]\n") == 1
+    assert text.count("dock_x:") == 2
+    state_block = text.split(dragons_den.STATE_MARKER, 1)[1]
+    assert "[tool" not in state_block and "active_tool" in state_block
+    # Restart: read back from the sections
+    printer2, den2 = restart_from_file(tmp_path)
+    assert den2.state.docks[1] == [120.25, 10.5, 42.]
+    assert den2.state.offset(1) == approx3([0.125, -0.25, 0.05])
+    # Klipper reads every option of the section
+    assert den2.tool_sections[1].dock_sensor_pin is None
+
+
+def test_legacy_state_block_migrates_to_tool_sections(tmp_path):
+    nest = nest_path(tmp_path)
+    nest.write_text(
+        "[dragons_den]\ntool_count: 2\n\n%s\n#~# [state]\n"
+        "#~# active_tool = 1\n#~#\n#~# [tool T1]\n#~# dock_x = 120.000000\n"
+        "#~# dock_y = 10.000000\n#~# offset_x = 0.500000\n"
+        "#~# offset_y = 0.000000\n#~# offset_z = -0.100000\n"
+        % dragons_den.STATE_MARKER)
+    printer, den = make(tmp_path)
+    assert den.state.docks[1] == [120., 10., None]
+    printer.gcode.run("DD_SET_ACTIVE_TOOL TOOL=1")      # any save
+    cfg = read_cfg(nest)
+    assert cfg['dd_tool T1']['tool_number'] == '1'
+    assert cfg['dd_tool T1']['dock_x'] == '120'
+    assert cfg['dd_tool T1']['offset_z'] == '-0.1'
+    assert "[tool T1]" not in nest.read_text()
+    assert reload_state(tmp_path).offset(1) == approx3([0.5, 0., -0.1])
+
+
+def test_legacy_dragons_den_tool_section_still_used(tmp_path):
+    nest = nest_path(tmp_path)
+    nest.write_text("[dragons_den]\ntool_count: 2\n\n[dragons_den T1]\n"
+                    "pressure_advance: 0.05\n")
+    printer = FakePrinter(str(tmp_path / "printer.cfg"))
+    printer.add_object("dragons_den T1", dragons_den.load_config_prefix(
+        FakeConfig(printer, {'pressure_advance': 0.05},
+                   name="dragons_den T1")))
+    den = dragons_den.load_config(FakeConfig(printer, BASE_OPTIONS))
+    printer.send_event("klippy:connect")
+    printer.send_event("klippy:ready")
+    den.state.docks[1] = [120., 10., None]
+    den._save()
+    text = nest.read_text()
+    assert "[dd_tool T1]" not in text
+    assert read_cfg(nest)['dragons_den T1']['dock_x'] == '120'
+
+
+def test_both_tool_section_names_rejected(tmp_path):
+    printer = FakePrinter(str(tmp_path / "printer.cfg"))
+    for name in ("dd_tool T1", "dragons_den T1"):
+        printer.add_object(name, dragons_den.load_config_prefix(
+            FakeConfig(printer, {}, name=name)))
+    with pytest.raises(ConfigError, match="defined twice"):
+        dragons_den.load_config(FakeConfig(printer, BASE_OPTIONS))
+
+
+def test_set_hotend_writes_heater_fan_and_tool_sections(tmp_path):
+    printer, den = from_template(tmp_path)
+    nest = nest_path(tmp_path)
+    printer.gcode.run(
+        'DD_SET_HOTEND TOOL=1 HEATER_PIN=EBBCan:PB10'
+        ' SENSOR_TYPE="Generic 3950" SENSOR_PIN=EBBCan:PA5'
+        ' PID_KP=24.5 PID_KI=1.5 PID_KD=99 MAX_POWER=0.8'
+        ' FAN_PIN=EBBCan:PA2 FAN_HEATER_TEMP=45 FAN_MAX_POWER=0.9'
+        ' DOCK_SENSOR_PIN=^PG13 PRESSURE_ADVANCE=0.045'
+        ' PRESSURE_ADVANCE_SMOOTH_TIME=0.03')
+    cfg = read_cfg(nest)
+    e1, f1, t1 = (cfg['extruder1'], cfg['heater_fan hotend_fan1'],
+                  cfg['dd_tool T1'])
+    assert (e1['heater_pin'], e1['sensor_type'], e1['sensor_pin']) == (
+        'EBBCan:PB10', 'Generic 3950', 'EBBCan:PA5')
+    assert (e1['pid_kp'], e1['pid_ki'], e1['pid_kd']) == ('24.5', '1.5', '99')
+    assert e1['max_power'] == '0.8'
+    assert (f1['pin'], f1['heater_temp'], f1['max_power']) == (
+        'EBBCan:PA2', '45', '0.9')
+    assert f1['heater'] == 'extruder1'
+    assert t1['dock_sensor_pin'] == '^PG13'
+    assert t1['pressure_advance'] == '0.045'
+    assert t1['pressure_advance_smooth_time'] == '0.03'
+    text = nest.read_text()
+    assert text.count("pid_Kp:") == 2         # replaced, not appended
+    assert "pid_Kp: 24.5" in text             # Klipper's spelling kept
+    assert "[extruder]\n# Shared stepper" in text
+    assert den.restart_pending
+    # Hardware is not live; the tuning is when T1 is on the toolhead
+    printer.gcode.run("DD_SET_ACTIVE_TOOL TOOL=1")
+    assert printer.extruder.pressure_advance == 0.045
+    # The panel sees what the file holds
+    hw = den.get_status()['tools']['T1']['hardware']
+    assert hw['heater_section'] == 'extruder1'
+    assert hw['heater']['sensor_type'] == 'Generic 3950'
+    assert hw['fan']['heater_temp'] == '45'
+    # And Klipper gets it after a restart
+    printer2, den2 = restart_from_file(tmp_path)
+    assert den2.dock_sensor_pins == {1: '^PG13'}
+    assert den2.tools[1].smooth_time == 0.03
+
+
+def test_set_hotend_creates_a_new_hotend(tmp_path):
+    printer, den = from_template(tmp_path)
+    nest = nest_path(tmp_path)
+    printer.gcode.run("DD_SET_CONFIG TOOL_COUNT=3")
+    printer2, den2 = restart_from_file(tmp_path)
+    printer2.gcode.run(
+        'DD_SET_HOTEND TOOL=2 HEATER=extruder2 HEATER_PIN=EBBCan:PB11'
+        ' SENSOR_TYPE="Generic 3950" SENSOR_PIN=EBBCan:PA6'
+        ' FAN_PIN=EBBCan:PA7')
+    cfg = read_cfg(nest)
+    e2 = cfg['extruder2']
+    assert not {'step_pin', 'dir_pin', 'enable_pin'} & set(e2)
+    assert {'nozzle_diameter', 'filament_diameter', 'control', 'pid_kp',
+            'max_temp', 'min_temp'} <= set(e2)
+    assert cfg['heater_fan hotend_fan2']['heater'] == 'extruder2'
+    assert cfg['dd_tool T2'] == dict(cfg['dd_tool T2'], tool_number='2',
+                                     heater='extruder2', fan='hotend_fan2')
+    printer3, den3 = restart_from_file(tmp_path)
+    assert den3.tools[2].heater == 'extruder2'
+    assert den3.tools[2].fan == 'hotend_fan2'
+
+
+@pytest.mark.parametrize("params, match", [
+    ('HEATER_PIN="bad pin"', "invalid heater_pin"),
+    ("MAX_POWER=1.5", "max_power must be <= 1"),
+    ("CONTROL=bangbang", "invalid control"),
+    ("FAN_PIN=PA1:x:y", "invalid pin"),
+    ("HEATER=extruder2 HEATER_PIN=PB1", "needs SENSOR_TYPE, SENSOR_PIN"),
+    ("", "no hotend settings"),
+])
+def test_set_hotend_rejects_bad_values(tmp_path, params, match):
+    printer, den = from_template(tmp_path)
+    before = nest_path(tmp_path).read_text()
+    with pytest.raises(CommandError, match=match):
+        printer.gcode.run("DD_SET_HOTEND TOOL=1 " + params)
+    assert nest_path(tmp_path).read_text() == before
+
+
+def test_pid_calibrate_saves_to_hotend_section(tmp_path):
+    printer, den = from_template(tmp_path)
+    printer.gcode.run("DD_PID_CALIBRATE TOOL=1 TARGET=240")
+    assert printer.pid_runs == [('extruder1', 240.)]
+    e1 = read_cfg(nest_path(tmp_path))['extruder1']
+    assert (e1['control'], e1['pid_kp'], e1['pid_ki'], e1['pid_kd']) == (
+        'pid', '21.500', '1.250', '92.400')
+    # Not left for SAVE_CONFIG, which would override dragonsnest.cfg
+    assert printer.configfile.removed == ['extruder1']
+    assert 'extruder1' not in printer.configfile.pending
+    assert den.restart_pending
+    # T0 tunes [extruder]
+    printer.gcode.run("DD_PID_CALIBRATE TOOL=0 TARGET=250")
+    assert read_cfg(nest_path(tmp_path))['extruder']['pid_kp'] == '21.500'
+
+
+def test_config_conflicts_reported(tmp_path):
+    shutil.copy(TEMPLATE, str(nest_path(tmp_path)))
+    cfg = read_cfg(nest_path(tmp_path))
+
+    def setup(printer):
+        running = dict(cfg)
+        running['extruder1'] = dict(cfg['extruder1'], pid_kp='30.0')
+        printer.configfile.config = running
+    printer, den = restart_from_file(tmp_path, setup=setup)
+    # restart_from_file sets the running config to the file: redo with
+    # the overriding printer.cfg value
+    printer.configfile.config = dict(
+        cfg, extruder1=dict(cfg['extruder1'], pid_kp='30.0'))
+    den._handle_ready()
+    st = den.get_status()['config_conflicts']
+    assert len(st) == 1 and "[extruder1] pid_kp" in st[0] and "30.0" in st[0]
+
+
+def test_dd_tool_module_loads_tool_sections(tmp_path):
+    """Klipper loads [dd_tool T1] from klippy/extras/dd_tool.py"""
+    import dd_tool
+    printer = FakePrinter(str(tmp_path / "printer.cfg"))
+    params = dd_tool.load_config_prefix(FakeConfig(
+        printer, {'tool_number': 1, 'heater': 'extruder1',
+                  'dock_x': 120, 'dock_y': 10, 'offset_z': 0.05},
+        name="dd_tool T1"))
+    assert (params.tool, params.heater, params.section) == (
+        1, 'extruder1', 'dd_tool T1')

@@ -10,11 +10,14 @@ calibration (eddy, sexball, usb_camera). All interaction happens through
 Klipper's G-code action prompts ("// action:prompt_..."), which Mainsail and
 Fluidd render natively.
 
-Persistent state (active tool, dock coordinates, tool offsets, the T0
-reference measurement) lives in a machine-written block at the bottom of
-dragonsnest.cfg. Every line of that block starts with "#~#", so Klipper reads
-it as a comment when the file is included from printer.cfg; this module parses
-and rewrites it.
+Everything lives in dragons-den/dragonsnest.cfg. Each hotend has its own
+[dd_tool T<n>] section (heater/fan mapping, dock sensor pin, dock coordinates,
+XYZ offset, pressure advance) next to its hardware sections ([extruder] or
+heater-only [extruderN], [heater_fan hotend_fanN]); this module rewrites the
+values it calibrates in place and keeps everything else. The rest of the
+state (active tool, the T0 reference measurement) lives in a machine-written
+block at the bottom: every line of it starts with "#~#", so Klipper reads it
+as a comment.
 
 Offset convention: a tool's offset is the toolhead position where that tool's
 nozzle reached the reference point minus the position where T0's nozzle did.
@@ -50,6 +53,8 @@ DEFAULT_HEADER = [
 ]
 
 TOOLCHANGE_STATE = "_dragons_den_toolchange"
+NEST_DIR = "dragons-den"
+NEST_NAME = "dragonsnest.cfg"
 
 
 def _num(value):
@@ -84,11 +89,72 @@ class NestState:
         return list(self.offsets.get(tool, [0., 0., 0.]))
 
 
-class NestStore:
-    """Reads and writes the "#~#" state block of dragonsnest.cfg.
+TOOL_SECTION = "dd_tool T%d"
+LEGACY_TOOL_SECTION = "dragons_den T%d"
+TOOL_SECTION_RE = re.compile(r"^(dd_tool|dragons_den)\s+[Tt](\d+)$")
 
-    Lines above the state marker belong to the user and are preserved
-    verbatim. Writes are atomic (temp file + rename) and follow symlinks.
+
+def _fmt6(value):
+    """Coordinates and offsets: 6 decimals, trailing zeros dropped"""
+    text = ("%.6f" % (value,)).rstrip('0').rstrip('.')
+    return "0" if text in ("-0", "") else text
+
+
+def _apply_settings(user, section, values):
+    """Set `key: value` options of [section] in the user lines.
+
+    An existing option line is replaced; a commented-out one ("#key: ...")
+    is uncommented in place; otherwise the option is added at the end of the
+    section. None comments an option out. A missing section is appended.
+    Option names match case-insensitively, as in Klipper."""
+    user = list(user)
+    header = "[%s]" % (section,)
+    start = next((i for i, l in enumerate(user)
+                  if l.strip().lower() == header.lower()), None)
+    if start is None:
+        if all(v is None for v in values.values()):
+            return user
+        while user and not user[-1].strip():
+            user.pop()
+        user += ["", header]
+        start = len(user) - 1
+    end = next((i for i in range(start + 1, len(user))
+                if user[i].strip().startswith('[')), len(user))
+    for key, value in values.items():
+        new_line = "%s: %s" % (key, value)
+        pattern = re.compile(r"^\s*(#\s*)?%s\s*[:=]" % (re.escape(key),),
+                             re.I)
+        matches = [i for i in range(start + 1, end)
+                   if pattern.match(user[i])]
+        active = [i for i in matches if not user[i].lstrip()
+                  .startswith('#')]
+        if value is None:
+            for i in active:
+                user[i] = "#%s:" % (key,)
+            continue
+        if active:
+            user[active[0]] = new_line
+        elif matches:
+            user[matches[0]] = new_line
+        else:
+            last = start
+            for i in range(start + 1, end):
+                if user[i].strip() and not user[i].lstrip().startswith('#'):
+                    last = i
+            user.insert(last + 1, new_line)
+            end += 1
+    return user
+
+
+class NestStore:
+    """Reads and writes dragons-den/dragonsnest.cfg.
+
+    The user part (everything above the state marker) is real Klipper
+    config: options are rewritten in place, every other line (comments,
+    other sections) is kept verbatim. Dock coordinates and offsets live in
+    each hotend's [dd_tool T<n>] section; the "#~#" block at the bottom holds
+    the rest of the state. Writes are atomic (temp file + rename) and follow
+    symlinks; the folder is created when missing.
     """
     def __init__(self, path):
         self.path = path
@@ -114,12 +180,34 @@ class NestStore:
                 user.append(line)
         return user, body
 
+    @staticmethod
+    def _parse_user(user):
+        cp = configparser.ConfigParser(
+            interpolation=None, strict=False,
+            inline_comment_prefixes=('#', ';'))
+        cp.optionxform = str.lower
+        cp.read_string("\n".join(user))
+        return cp
+
+    def read_sections(self):
+        """{section: {option: value}} of the user part, as Klipper would
+        read this file (comments dropped, option names lowercase)."""
+        lines = self._read_lines()
+        if not lines:
+            return {}
+        user, _ = self._split(lines)
+        try:
+            cp = self._parse_user(user)
+        except configparser.Error as e:
+            raise NestError("Unable to parse %s: %s" % (self.path, e))
+        return {sec: dict(cp.items(sec)) for sec in cp.sections()}
+
     def load(self):
         state = NestState()
         lines = self._read_lines()
         if not lines:
             return state
-        _, body = self._split(lines)
+        user, body = self._split(lines)
         cp = configparser.ConfigParser(interpolation=None)
         try:
             cp.read_string("\n".join(body))
@@ -132,23 +220,37 @@ class NestStore:
                     'pos': [cp.getfloat('reference', a) for a in AXES]}
             if cp.has_section('paper_reference'):
                 state.paper_ref_z = cp.getfloat('paper_reference', 'z')
+            # Older files kept docks and offsets in the state block
             for section in cp.sections():
                 parts = section.split()
                 if len(parts) != 2 or parts[0] != 'tool':
                     continue
-                tool = int(parts[1].lstrip('Tt'))
-                if cp.has_option(section, 'dock_x'):
-                    z = None
-                    if cp.has_option(section, 'dock_z'):
-                        z = cp.getfloat(section, 'dock_z')
-                    state.docks[tool] = [cp.getfloat(section, 'dock_x'),
-                                         cp.getfloat(section, 'dock_y'), z]
-                if cp.has_option(section, 'offset_x'):
-                    state.offsets[tool] = [
-                        cp.getfloat(section, 'offset_' + a) for a in AXES]
+                self._load_tool(state, int(parts[1].lstrip('Tt')),
+                                dict(cp.items(section)))
+            # [dd_tool T<n>] (and the older [dragons_den T<n>]) win
+            ucp = self._parse_user(user)
+            found = []
+            for section in ucp.sections():
+                m = TOOL_SECTION_RE.match(section.strip())
+                if m:
+                    found.append((m.group(1) == 'dd_tool', int(m.group(2)),
+                                  dict(ucp.items(section))))
+            for _, tool, opts in sorted(found, key=lambda f: f[0]):
+                self._load_tool(state, tool, opts)
         except (configparser.Error, ValueError) as e:
             raise NestError("Unable to parse %s: %s" % (self.path, e))
         return state
+
+    @staticmethod
+    def _load_tool(state, tool, opts):
+        def num(key):
+            v = opts.get(key)
+            return None if v is None or v.strip() == '' else float(v)
+        if num('dock_x') is not None and num('dock_y') is not None:
+            state.docks[tool] = [num('dock_x'), num('dock_y'), num('dock_z')]
+        offset = [num('offset_' + a) for a in AXES]
+        if tool > 0 and all(v is not None for v in offset):
+            state.offsets[tool] = offset
 
     @staticmethod
     def encode(state):
@@ -163,71 +265,67 @@ class NestStore:
         if state.paper_ref_z is not None:
             body += ["", "[paper_reference]",
                      "z = %.6f" % (state.paper_ref_z,)]
-        for tool in sorted(set(state.docks) | set(state.offsets)):
-            body += ["", "[tool T%d]" % (tool,)]
-            dock = state.docks.get(tool)
-            if dock is not None:
-                body += ["dock_x = %.6f" % (dock[0],),
-                         "dock_y = %.6f" % (dock[1],)]
-                if dock[2] is not None:
-                    body.append("dock_z = %.6f" % (dock[2],))
-            offset = state.offsets.get(tool)
-            if offset is not None:
-                body += ["offset_%s = %.6f" % (a, v)
-                         for a, v in zip(AXES, offset)]
         return body
 
-    def save(self, state):
+    @staticmethod
+    def tool_section_in(user, tool):
+        """The hotend's section name: an existing [dd_tool Tn] or legacy
+        [dragons_den Tn] section, else a new [dd_tool Tn]."""
+        heads = set(l.strip().lower() for l in user)
+        for name in (TOOL_SECTION, LEGACY_TOOL_SECTION):
+            if ("[%s]" % (name % (tool,),)).lower() in heads:
+                return name % (tool,)
+        return TOOL_SECTION % (tool,)
+
+    def tool_section(self, tool):
+        user, _ = self._split(self._read_lines() or [])
+        return self.tool_section_in(user, tool)
+
+    @classmethod
+    def tool_values(cls, state, tool, new_section):
+        values = {}
+        if new_section:
+            values['tool_number'] = str(tool)
+        dock = state.docks.get(tool)
+        if dock is not None:
+            values['dock_x'] = _fmt6(dock[0])
+            values['dock_y'] = _fmt6(dock[1])
+            values['dock_z'] = None if dock[2] is None else _fmt6(dock[2])
+        if tool == 0 or tool in state.offsets:
+            for a, v in zip(AXES, state.offset(tool)):
+                values['offset_' + a] = _fmt6(v)
+        return values
+
+    def save(self, state, sections=None):
+        """Write the state: docks/offsets into each hotend's [dd_tool Tn]
+        section, the rest into the state block. `sections` ({section:
+        {key: value}}) are written in the same atomic update."""
         lines = self._read_lines()
         if lines is None:
             lines = list(DEFAULT_HEADER)
         user, _ = self._split(lines)
+        for tool in sorted(set(state.docks) | set(state.offsets)):
+            name = self.tool_section_in(user, tool)
+            new = ("[%s]" % (name,)).lower() not in set(
+                l.strip().lower() for l in user)
+            user = _apply_settings(user, name,
+                                   self.tool_values(state, tool, new))
+        for section, values in (sections or {}).items():
+            user = _apply_settings(user, section, values)
         self._write(user, self.encode(state))
 
     def update_settings(self, section, values):
-        """Set `key: value` options in the user part of the file.
+        self.update_sections({section: values})
 
-        An existing option line is replaced; a commented-out one
-        ("#key: ...") is uncommented in place; otherwise the option is added
-        at the end of the section. Comments and the state block are kept.
-        A missing section is appended."""
+    def update_sections(self, sections):
+        """Set options in several sections with one write; the state block
+        is kept as it is."""
         lines = self._read_lines()
         if lines is None:
             lines = list(DEFAULT_HEADER)
         user, body = self._split(lines)
-        header = "[%s]" % (section,)
-        start = next((i for i, l in enumerate(user)
-                      if l.strip().lower() == header.lower()), None)
-        if start is None:
-            while user and not user[-1].strip():
-                user.pop()
-            user += ["", header]
-            start = len(user) - 1
-        end = next((i for i in range(start + 1, len(user))
-                    if user[i].strip().startswith('[')), len(user))
-        for key, value in values.items():
-            new_line = "%s: %s" % (key, value)
-            pattern = re.compile(r"^\s*(#\s*)?%s\s*[:=]" % (re.escape(key),))
-            matches = [i for i in range(start + 1, end)
-                       if pattern.match(user[i])]
-            active = [i for i in matches if not user[i].lstrip()
-                      .startswith('#')]
-            if value is None:
-                # Unset: comment the option out so Klipper uses its default
-                for i in active:
-                    user[i] = "#%s:" % (key,)
-                continue
-            if active:
-                user[active[0]] = new_line
-            elif matches:
-                user[matches[0]] = new_line
-            else:
-                last = start
-                for i in range(start + 1, end):
-                    if user[i].strip():
-                        last = i
-                user.insert(last + 1, new_line)
-                end += 1
+        for section, values in sections.items():
+            user = _apply_settings(user, section, values)
         self._write(user, body)
 
     def _write(self, user, body):
@@ -240,6 +338,9 @@ class NestStore:
             out += [(STATE_PREFIX + " " + l) if l else STATE_PREFIX
                     for l in body]
         real = os.path.realpath(self.path)
+        folder = os.path.dirname(real)
+        if folder and not os.path.isdir(folder):
+            os.makedirs(folder)
         tmp = real + ".tmp"
         with open(tmp, 'w') as f:
             f.write("\n".join(out) + "\n")
@@ -282,7 +383,7 @@ class DragonsDen:
         self.lock_speed = config.getfloat('lock_speed', 20., above=0.)
         self.z_hop = config.getfloat('z_hop', 5., minval=0.)
         # One extruder stays on the toolhead for every hotend. "extruder"
-        # is the pre-0.0.2 name of the option and still accepted.
+        # is the older name of the option and still accepted.
         self.extruder_name = config.get(
             'shared_extruder', config.get('extruder', 'extruder')).strip()
         self.wait_for_temp = config.getboolean('wait_for_temp', True)
@@ -294,6 +395,9 @@ class DragonsDen:
         self._base_tuning = {}      # extruder PA / retraction defaults
         self._orig_temp_cmds = {}
         self._lock_tool = None      # hotend being locked / unlocked
+        self._file_sections = {}    # dragonsnest.cfg sections, as saved
+        self._running_config = {}   # the config Klipper started with
+        self.config_conflicts = []
         register_t = config.getboolean('register_t_commands', True)
         # sexball
         self.ball_od = config.getfloat('ball_od', 0., minval=0.)
@@ -325,8 +429,14 @@ class DragonsDen:
         nest_file = config.get('nest_file', None)
         if nest_file is None:
             main_cfg = self.printer.get_start_args().get('config_file', '')
-            nest_file = os.path.join(os.path.dirname(main_cfg),
-                                     'dragonsnest.cfg')
+            base = os.path.dirname(main_cfg)
+            nest_file = os.path.join(base, NEST_DIR, NEST_NAME)
+            legacy = os.path.join(base, NEST_NAME)
+            if not os.path.exists(nest_file) and os.path.exists(legacy):
+                logging.warning("dragons_den: using %s; move it to %s/ and"
+                                " include %s/%s", legacy, NEST_DIR,
+                                NEST_DIR, NEST_NAME)
+                nest_file = legacy
         self.nest = NestStore(os.path.expanduser(nest_file))
         try:
             self.state = self.nest.load()
@@ -349,9 +459,32 @@ class DragonsDen:
         # not registered, so leftover pins do not need wiring.
         self.dock_sensors_enabled = config.getboolean('dock_sensors_enabled',
                                                       True)
+        # Per-hotend [dd_tool T<n>] sections (older name: [dragons_den T<n>])
+        self.tool_sections = {}
+        has_section = getattr(config, 'has_section', lambda name: False)
+        for tool in range(MAX_TOOLS):
+            for fmt in (TOOL_SECTION, LEGACY_TOOL_SECTION):
+                name = fmt % (tool,)
+                if not has_section(name):
+                    continue
+                if tool >= self.tool_count:
+                    raise config.error("[%s] is beyond tool_count %d"
+                                       % (name, self.tool_count))
+                if tool in self.tool_sections:
+                    raise config.error(
+                        "T%d is defined twice: [%s] and [%s]; keep [%s]"
+                        % (tool, TOOL_SECTION % (tool,),
+                           LEGACY_TOOL_SECTION % (tool,), TOOL_SECTION
+                           % (tool,)))
+                params = self.printer.load_object(config, name)
+                params.section = name
+                self.tool_sections[tool] = params
         self.dock_sensor_pins = {}
         for tool in range(self.tool_count):
             pin = config.get('dock_sensor_pin_t%d' % (tool,), None)
+            params = self.tool_sections.get(tool)
+            if params is not None and params.dock_sensor_pin:
+                pin = params.dock_sensor_pin   # [dd_tool Tn] wins
             if pin:
                 self.dock_sensor_pins[tool] = pin
         self.pause_on_detach = config.getboolean('pause_on_detach', True)
@@ -407,8 +540,12 @@ class DragonsDen:
              "Measure a tool's Z offset with a manual paper test"),
             ('DD_SET_CONFIG', self.cmd_DD_SET_CONFIG,
              "Write [dragons_den] settings to dragonsnest.cfg"),
-            ('DD_SET_TOOL_PARAMS', self.cmd_DD_SET_TOOL_PARAMS,
-             "Set a hotend's heater, pressure advance or retraction"),
+            ('DD_SET_HOTEND', self.cmd_DD_SET_HOTEND,
+             "Set a hotend's heater, fan, PID, pins and tuning"),
+            ('DD_SET_TOOL_PARAMS', self.cmd_DD_SET_HOTEND,
+             "Alias of DD_SET_HOTEND"),
+            ('DD_PID_CALIBRATE', self.cmd_DD_PID_CALIBRATE,
+             "PID-tune a hotend's heater and save it to dragonsnest.cfg"),
         ]
         for name, func, desc in cmds:
             self.gcode.register_command(name, func, desc=desc)
@@ -426,20 +563,13 @@ class DragonsDen:
                 "dragons_den: shared_extruder '%s' is not an extruder"
                 % (self.extruder_name,))
         heaters = set(self.pheaters.get_all_heaters())
-        for tool in range(MAX_TOOLS):
-            params = self.printer.lookup_object(
-                "dragons_den T%d" % (tool,), None)
-            if params is not None and tool >= self.tool_count:
-                raise self.printer.config_error(
-                    "[dragons_den T%d] is beyond tool_count %d"
-                    % (tool, self.tool_count))
-            if tool >= self.tool_count:
-                continue
+        for tool in range(self.tool_count):
+            params = self.tool_sections.get(tool)
             if params is None:
                 params = ToolParams(tool)
             if params.extruder not in (None, self.extruder_name):
                 raise self.printer.config_error(
-                    "[dragons_den T%d] extruder: %s - all hotends share"
+                    "[dd_tool T%d] extruder: %s - all hotends share"
                     " shared_extruder '%s' for filament motion. Give T%d its"
                     " own heater with heater: instead."
                     % (tool, params.extruder, self.extruder_name, tool))
@@ -467,6 +597,14 @@ class DragonsDen:
     def _handle_ready(self):
         self._ready = True
         eventtime = self.reactor.monotonic()
+        self._reload_file_sections()
+        configfile = self.printer.lookup_object('configfile', None)
+        if configfile is not None:
+            raw = configfile.get_status(eventtime).get('config', {})
+            self._running_config = {
+                sec.lower(): {k.lower(): str(v) for k, v in opts.items()}
+                for sec, opts in raw.items()}
+            self._check_config_conflicts(eventtime)
         ext = self.printer.lookup_object(self.extruder_name).get_status(
             eventtime)
         self._base_tuning = {
@@ -726,6 +864,7 @@ class DragonsDen:
             'shared_extruder': self.extruder_name,
             'tools': {"T%d" % t: self._tool_status(t, eventtime)
                       for t in range(self.tool_count)},
+            'config_conflicts': list(self.config_conflicts),
         }
 
     ##################################################################
@@ -1022,6 +1161,12 @@ class DragonsDen:
         fan = self._fan_object(params.fan)
         out['fan_speed'] = (fan.get_status(eventtime).get('speed')
                             if fan is not None else None)
+        out['hardware'] = self._hardware_status(tool, params)
+        dock = self.state.docks.get(tool)
+        out['dock'] = None if dock is None else {
+            'x': dock[0], 'y': dock[1], 'z': dock[2]}
+        out['offset'] = dict(zip(AXES, self.state.offset(tool)))
+        out['dock_sensor_pin'] = self.dock_sensor_pins.get(tool)
         return out
 
     def _tool_params(self, tool):
@@ -1120,64 +1265,250 @@ class DragonsDen:
             return
         self._set_heater(old_h, self._tool_params(current).standby_temp)
 
-    def cmd_DD_SET_TOOL_PARAMS(self, gcmd):
-        """Change a hotend's heater, pressure advance, retraction or
-        standby temperature. Applied at once (if it is on the toolhead) and
-        saved to its [dragons_den T<n>] section in dragonsnest.cfg."""
+    def _heater_section(self, heater):
+        """Config section of a heater: [extruder] / [extruderN] or
+        [heater_generic <name>]."""
+        if heater == self.extruder_name or re.match(r"^extruder\d*$", heater):
+            return heater
+        obj = self.printer.lookup_object(heater, None)
+        if obj is not None and hasattr(obj, 'get_heater'):
+            return heater
+        return "heater_generic %s" % (heater,)
+
+    @staticmethod
+    def _default_fan_name(tool):
+        return "hotend_fan%s" % ("%d" % (tool,) if tool else "",)
+
+    def _parse_params(self, gcmd, table):
+        out = {}
+        for param, option, spec in table:
+            raw = gcmd.get(param, None)
+            if raw is None:
+                continue
+            try:
+                out[option] = _parse_setting(option, raw.strip(), spec)
+            except ValueError as e:
+                raise gcmd.error("Dragons Den: %s" % (e,))
+        return out
+
+    def cmd_DD_SET_HOTEND(self, gcmd):
+        """Change a hotend's settings and save them to its sections in
+        dragons-den/dragonsnest.cfg:
+          [dd_tool Tn]           HEATER, FAN, DOCK_SENSOR_PIN, pressure
+                                 advance, retraction, standby temperature
+          heater ([extruderN])   HEATER_PIN, SENSOR_TYPE, SENSOR_PIN, PID_KP..
+          [heater_fan <fan>]     FAN_PIN, FAN_MAX_POWER, FAN_HEATER_TEMP
+        Tuning applies at once; hardware needs a Klipper restart."""
         tool = gcmd.get_int('TOOL', minval=0)
         self._check_tool(tool)
         params = self.tools.setdefault(tool, ToolParams(
             tool, self.extruder_name, self.extruder_name))
-        text = {}
+        heaters = set(self.pheaters.get_all_heaters())
+        tool_text, restart = {}, []
+        heater_hw = self._parse_params(gcmd, HEATER_HW)
+        fan_hw = self._parse_params(gcmd, FAN_HW)
         heater = gcmd.get('HEATER', None)
+        new_heater = False
         if heater is not None:
             heater = heater.strip()
-            err = self._heater_problem(tool, heater)
-            if err:
-                raise gcmd.error("Dragons Den: " + err)
-            text['heater'] = heater
+            if heater not in heaters and re.match(r"^extruder\d+$", heater) \
+                    and heater_hw:
+                new_heater = True       # created by this command
+                restart.append("heater %s" % (heater,))
+            else:
+                err = self._heater_problem(tool, heater)
+                if err:
+                    raise gcmd.error("Dragons Den: " + err)
+            tool_text['heater'] = heater
+        target_heater = heater or params.heater
         fan = gcmd.get('FAN', None)
         if fan is not None:
             fan = fan.strip()
             if fan.lower() in ('', 'none'):
                 fan = None
-            err = self._fan_problem(tool, fan, heater or params.heater)
-            if err:
-                raise gcmd.error("Dragons Den: " + err)
-            text['fan'] = fan
-        elif heater is not None:
+        elif fan_hw and params.fan is None:
+            fan = self._default_fan_name(tool)
+        new_fan = (fan is not None and fan_hw
+                   and self._fan_object(fan) is None)
+        if fan is not None or gcmd.get('FAN', None) is not None:
+            if not new_fan and not new_heater:
+                err = self._fan_problem(tool, fan, target_heater)
+                if err:
+                    raise gcmd.error("Dragons Den: " + err)
+            tool_text['fan'] = fan
+        elif heater is not None and not new_heater:
             err = self._fan_problem(tool, params.fan, heater)
             if err:
                 raise gcmd.error("Dragons Den: %s (change FAN= too)" % (err,))
-        for key, opt in TOOL_FLOATS:
-            raw = gcmd.get(key.upper(), None)
+        target_fan = fan if 'fan' in tool_text else params.fan
+        floats = {}
+        for param, attr, option in TOOL_FLOATS:
+            raw = gcmd.get(param, None)
             if raw is None:
                 continue
             if raw.strip().lower() in ('', 'none'):
-                setattr(params, opt, None if opt != 'standby_temp' else 0.)
-                text[opt] = None
+                floats[attr] = (option, None)
                 continue
             try:
                 value = float(raw)
             except ValueError:
-                raise gcmd.error("Dragons Den: %s must be a number" % (key,))
+                raise gcmd.error("Dragons Den: %s must be a number" % (param,))
             if value < 0.:
-                raise gcmd.error("Dragons Den: %s must be >= 0" % (key,))
-            setattr(params, opt, value)
-            text[opt] = _format_setting(value)
-        if not text:
-            raise gcmd.error("Dragons Den: no tool parameters given")
-        if heater is not None:
-            params.heater = heater
-        if 'fan' in text:
-            params.fan = fan
-        if tool == self.state.active_tool:
-            self._apply_tool_tuning(tool)
+                raise gcmd.error("Dragons Den: %s must be >= 0" % (param,))
+            floats[attr] = (option, value)
+        pin = gcmd.get('DOCK_SENSOR_PIN', None)
+        if pin is not None:
+            try:
+                pin = _parse_setting('dock_sensor_pin', pin.strip(), PIN_SPEC)
+            except ValueError as e:
+                raise gcmd.error("Dragons Den: %s" % (e,))
+            tool_text['dock_sensor_pin'] = pin
+            restart.append("dock sensor pin")
+        for attr, (option, value) in floats.items():
+            tool_text[option] = None if value is None else _format_setting(
+                value)
+        if not (tool_text or heater_hw or fan_hw):
+            raise gcmd.error("Dragons Den: no hotend settings given")
+        sections = {}
+        tsec = params.section if tool in self.tool_sections \
+            else self.nest.tool_section(tool)
+        if tool_text:
+            if ("[%s]" % tsec) not in self._file_headers():
+                tool_text = dict([('tool_number', str(tool))]
+                                 + list(tool_text.items()))
+            sections[tsec] = tool_text
+        if heater_hw:
+            hsec = self._heater_section(target_heater)
+            if target_heater not in heaters:
+                # A new heater-only [extruderN]: Klipper needs these too
+                missing = [k for k in ('heater_pin', 'sensor_type',
+                                       'sensor_pin') if k not in heater_hw]
+                if missing:
+                    raise gcmd.error(
+                        "Dragons Den: new heater [%s] needs %s" % (
+                            hsec, ", ".join(m.upper() for m in missing)))
+                for k, v in NEW_HEATER_DEFAULTS:
+                    heater_hw.setdefault(k, v)
+            sections[hsec] = {k: _format_setting(v)
+                              for k, v in heater_hw.items()}
+            restart.append("[%s]" % (hsec,))
+        if fan_hw:
+            if target_fan is None:
+                target_fan = self._default_fan_name(tool)
+                tool_text['fan'] = target_fan
+                sections.setdefault(tsec, tool_text)
+            fsec = "heater_fan %s" % (target_fan,)
+            if self._fan_object(target_fan) is None:
+                if 'pin' not in fan_hw:
+                    raise gcmd.error("Dragons Den: new [%s] needs FAN_PIN"
+                                     % (fsec,))
+                fan_hw.setdefault('heater', target_heater)
+                fan_hw.setdefault('heater_temp', 50.)
+            sections[fsec] = {k: _format_setting(v) for k, v in fan_hw.items()}
+            restart.append("[%s]" % (fsec,))
         try:
-            self.nest.update_settings("dragons_den T%d" % (tool,), text)
+            self.nest.update_sections(sections)
         except (IOError, OSError) as e:
             raise self._error("unable to write %s: %s" % (self.nest.path, e))
-        self._respond("T%d %s" % (tool, params.describe()))
+        self._reload_file_sections()
+        # Live changes
+        for attr, (option, value) in floats.items():
+            setattr(params, attr, value if value is not None or
+                    attr != 'standby_temp' else 0.)
+        if heater is not None and not new_heater:
+            params.heater = heater
+        if 'fan' in tool_text and (tool_text['fan'] is None
+                                   or self._fan_object(tool_text['fan'])):
+            params.fan = tool_text['fan']
+        if floats and tool == self.state.active_tool:
+            self._apply_tool_tuning(tool)
+        msg = "T%d %s, saved to %s" % (tool, params.describe(),
+                                       self.nest.path)
+        if restart:
+            self.restart_pending = True
+            msg += ". RESTART Klipper to apply %s" % (", ".join(restart),)
+        self._respond(msg)
+
+    def _file_headers(self):
+        return set("[%s]" % (sec,) for sec in self._file_sections)
+
+    def _reload_file_sections(self):
+        try:
+            self._file_sections = self.nest.read_sections()
+        except NestError as e:
+            logging.warning("dragons_den: %s", e)
+            self._file_sections = {}
+
+    def cmd_DD_PID_CALIBRATE(self, gcmd):
+        """PID_CALIBRATE the hotend's own heater and store the result in
+        its heater section of dragons-den/dragonsnest.cfg (instead of the
+        SAVE_CONFIG block of printer.cfg, which would override it)."""
+        tool = gcmd.get_int('TOOL', self.state.active_tool, minval=0)
+        self._check_tool(tool)
+        target = gcmd.get_float('TARGET', above=0.)
+        heater = self._heater_name(tool)
+        self._run("PID_CALIBRATE HEATER=%s TARGET=%.1f"
+                  % (heater, target))
+        section = self._heater_section(heater)
+        configfile = self.printer.lookup_object('configfile')
+        pending = configfile.get_status(self.reactor.monotonic()).get(
+            'save_config_pending_items', {})
+        found = {k.lower(): v for k, v in pending.get(section, {}).items()}
+        if 'pid_kp' not in found:
+            raise self._error("PID_CALIBRATE gave no result for [%s]"
+                              % (section,))
+        values = {'control': found.get('control', 'pid')}
+        for key in ('pid_Kp', 'pid_Ki', 'pid_Kd'):
+            values[key] = found[key.lower()]
+        self.nest.update_settings(section, values)
+        self._reload_file_sections()
+        remove = getattr(configfile, 'remove_section', None)
+        if remove is not None:
+            remove(section)
+        self.restart_pending = True
+        self._respond("T%d PID saved to [%s] in %s: Kp=%s Ki=%s Kd=%s."
+                      " RESTART Klipper to apply." % (
+                          tool, section, self.nest.path, values['pid_Kp'],
+                          values['pid_Ki'], values['pid_Kd']))
+
+    def _hardware_status(self, tool, params):
+        """What dragonsnest.cfg holds for this hotend's heater and fan
+        sections, over the values Klipper is running with."""
+        hsec = self._heater_section(params.heater)
+        fsec = "heater_fan %s" % (params.fan or self._default_fan_name(tool),)
+
+        def merged(section, keys):
+            run = self._running_config.get(section.lower(), {})
+            mine = self._file_sections.get(section, {})
+            return {k: mine.get(k.lower(), run.get(k.lower())) for k in keys}
+        return {'heater_section': hsec, 'fan_section': fsec,
+                'heater_in_file': hsec in self._file_sections,
+                'fan_in_file': fsec in self._file_sections,
+                'heater': merged(hsec, [o for _, o, _ in HEATER_HW]),
+                'fan': merged(fsec, [o for _, o, _ in FAN_HW] + ['heater'])}
+
+    def _check_config_conflicts(self, eventtime):
+        """Options in dragonsnest.cfg that Klipper is not running with:
+        overridden by printer.cfg (read after the include) or by its
+        SAVE_CONFIG block."""
+        conflicts = []
+        for section, opts in self._file_sections.items():
+            if TOOL_SECTION_RE.match(section) or section == 'dragons_den':
+                continue
+            run = self._running_config.get(section.lower())
+            if run is None:
+                continue
+            for key, mine in opts.items():
+                theirs = run.get(key)
+                if theirs is None or _same_value(mine, theirs):
+                    continue
+                conflicts.append(
+                    "[%s] %s: %s has %s but Klipper runs %s (set again in"
+                    " printer.cfg or its SAVE_CONFIG block)"
+                    % (section, key, NEST_NAME, mine, theirs))
+        self.config_conflicts = conflicts
+        for c in conflicts:
+            logging.warning("dragons_den: %s", c)
 
     ##################################################################
     # Dock / undock kinematics
@@ -1466,6 +1797,9 @@ class DragonsDen:
                 " ".join("T%d dock %s" % (t, pin(self.dock_present.get(t)))
                          for t in range(self.tool_count)),
                 self._tool_state()))
+        lines.append("Config: %s" % (self.nest.path,))
+        for c in self.config_conflicts:
+            lines.append("WARNING: " + c)
         gcmd.respond_info("\n".join(lines))
 
     def cmd_DD_ABORT(self, gcmd):
@@ -2025,8 +2359,26 @@ class DragonsDen:
         if probe == 'sexball' and not (ball_od or 0.) > 0.:
             raise gcmd.error("Dragons Den: sexball needs ball_od > 0")
         text = {key: _format_setting(value) for key, value in values.items()}
+        # Dock sensor pins belong to each hotend's [dd_tool Tn] section; the
+        # old dock_sensor_pin_t<n> line in [dragons_den] is commented out
+        sections = {'dragons_den': {}}
+        for key, value in text.items():
+            m = re.match(r"^dock_sensor_pin_t(\d+)$", key)
+            if m:
+                tool = int(m.group(1))
+                sec = (self.tool_sections[tool].section
+                       if tool in self.tool_sections
+                       else self.nest.tool_section(tool))
+                vals = sections.setdefault(sec, {})
+                if ("[%s]" % sec) not in self._file_headers():
+                    vals.setdefault('tool_number', str(tool))
+                vals['dock_sensor_pin'] = value
+                sections['dragons_den'][key] = None
+            else:
+                sections['dragons_den'][key] = value
         try:
-            self.nest.update_settings('dragons_den', text)
+            self.nest.update_sections(sections)
+            self._reload_file_sections()
         except (IOError, OSError) as e:
             raise self._error("unable to write %s: %s" % (self.nest.path, e))
         self.restart_pending = True
@@ -2078,8 +2430,9 @@ BOOLS = {'true': True, '1': True, 'yes': True, 'on': True,
          'false': False, '0': False, 'no': False, 'off': False}
 
 
-def _parse_setting(key, raw):
-    spec = SETTINGS[key] if key in SETTINGS else PIN_SPEC
+def _parse_setting(key, raw, spec=None):
+    if spec is None:
+        spec = SETTINGS[key] if key in SETTINGS else PIN_SPEC
     kind = spec['kind']
     if spec.get('optional') and raw.lower() in ('', 'none'):
         return None
@@ -2103,7 +2456,7 @@ def _parse_setting(key, raw):
                 raise ValueError(raw)
             value = raw
         else:
-            if not raw or '\n' in raw:
+            if not raw or '\n' in raw or raw.lower() == 'none':
                 raise ValueError(raw)
             value = raw
     except (ValueError, KeyError):
@@ -2140,13 +2493,55 @@ def _format_setting(value):
 RETRACT_KEYS = ('retract_length', 'retract_speed', 'unretract_extra_length',
                 'unretract_speed')
 # DD_SET_TOOL_PARAMS parameter -> ToolParams attribute / config option
-TOOL_FLOATS = (('pressure_advance', 'pressure_advance'),
-               ('smooth_time', 'smooth_time'),
-               ('retract_length', 'retract_length'),
-               ('retract_speed', 'retract_speed'),
-               ('unretract_extra_length', 'unretract_extra_length'),
-               ('unretract_speed', 'unretract_speed'),
-               ('standby_temp', 'standby_temp'))
+# DD_SET_HOTEND parameter -> ToolParams attribute, [dd_tool Tn] option
+TOOL_FLOATS = (
+    ('PRESSURE_ADVANCE', 'pressure_advance', 'pressure_advance'),
+    ('PRESSURE_ADVANCE_SMOOTH_TIME', 'smooth_time',
+     'pressure_advance_smooth_time'),
+    ('SMOOTH_TIME', 'smooth_time', 'pressure_advance_smooth_time'),
+    ('RETRACT_LENGTH', 'retract_length', 'retract_length'),
+    ('RETRACT_SPEED', 'retract_speed', 'retract_speed'),
+    ('UNRETRACT_EXTRA_LENGTH', 'unretract_extra_length',
+     'unretract_extra_length'),
+    ('UNRETRACT_SPEED', 'unretract_speed', 'unretract_speed'),
+    ('STANDBY_TEMP', 'standby_temp', 'standby_temp'))
+_FLOAT = {'kind': 'float'}
+# DD_SET_HOTEND parameter -> option of the hotend's heater section
+# ([extruder] for T0, heater-only [extruderN] for Tn)
+HEATER_HW = (
+    ('NOZZLE_DIAMETER', 'nozzle_diameter', {'kind': 'float', 'above': 0.}),
+    ('FILAMENT_DIAMETER', 'filament_diameter', {'kind': 'float',
+                                                'above': 0.}),
+    ('HEATER_PIN', 'heater_pin', {'kind': 'pin'}),
+    ('SENSOR_TYPE', 'sensor_type', {'kind': 'str'}),
+    ('SENSOR_PIN', 'sensor_pin', {'kind': 'pin'}),
+    ('MIN_TEMP', 'min_temp', _FLOAT),
+    ('MAX_TEMP', 'max_temp', {'kind': 'float', 'above': 0.}),
+    ('MAX_POWER', 'max_power', {'kind': 'float', 'above': 0., 'max': 1.}),
+    ('MIN_EXTRUDE_TEMP', 'min_extrude_temp', {'kind': 'float', 'min': 0.}),
+    ('CONTROL', 'control', {'kind': 'choice',
+                            'choices': ('pid', 'watermark')}),
+    ('PID_KP', 'pid_Kp', _FLOAT),
+    ('PID_KI', 'pid_Ki', _FLOAT),
+    ('PID_KD', 'pid_Kd', _FLOAT))
+# ... and of its [heater_fan <fan>] section
+FAN_HW = (
+    ('FAN_PIN', 'pin', {'kind': 'pin'}),
+    ('FAN_MAX_POWER', 'max_power', {'kind': 'float', 'above': 0.,
+                                    'max': 1.}),
+    ('FAN_HEATER_TEMP', 'heater_temp', {'kind': 'float', 'min': 0.}))
+# Filled in when DD_SET_HOTEND creates a heater-only [extruderN]
+NEW_HEATER_DEFAULTS = (('nozzle_diameter', 0.4), ('filament_diameter', 1.75),
+                       ('min_temp', 0.), ('max_temp', 300.),
+                       ('min_extrude_temp', 170.), ('control', 'pid'),
+                       ('pid_Kp', 22.2), ('pid_Ki', 1.08), ('pid_Kd', 114.))
+
+
+def _same_value(a, b):
+    try:
+        return abs(float(a) - float(b)) < 1e-6
+    except (TypeError, ValueError):
+        return str(a).strip().lower() == str(b).strip().lower()
 
 
 class ToolParams:
@@ -2160,6 +2555,8 @@ class ToolParams:
         self.heater = heater
         self.extruder = extruder   # always the shared extruder
         self.fan = None            # [heater_fan <name>] of this hotend
+        self.section = TOOL_SECTION % (tool,)
+        self.dock_sensor_pin = None
         self.pressure_advance = None
         self.smooth_time = None
         self.retract_length = None
@@ -2172,7 +2569,7 @@ class ToolParams:
     def from_config(cls, config):
         parts = config.get_name().split()
         if len(parts) != 2 or not re.match(r"^[Tt]\d+$", parts[1]):
-            raise config.error("Section must be named [dragons_den T<n>]")
+            raise config.error("Section must be named [dd_tool T<n>]")
         tool = int(parts[1][1:])
         if tool >= MAX_TOOLS:
             raise config.error("[%s]: tool must be below %d"
@@ -2188,9 +2585,19 @@ class ToolParams:
         self.extruder = extruder.strip() if extruder else None
         fan = config.get('fan', None)
         self.fan = fan.strip() if fan else None
+        self.section = config.get_name()
+        pin = config.get('dock_sensor_pin', None)
+        self.dock_sensor_pin = pin.strip() if pin else None
+        # Dock coordinates and the offset are written by dragons_den and
+        # read back through NestStore; read here so Klipper accepts them
+        for key in ('dock_x', 'dock_y', 'dock_z', 'offset_x', 'offset_y',
+                    'offset_z'):
+            config.getfloat(key, None)
         self.pressure_advance = config.getfloat('pressure_advance', None,
                                                 minval=0.)
-        self.smooth_time = config.getfloat('smooth_time', None, minval=0.)
+        self.smooth_time = config.getfloat(
+            'pressure_advance_smooth_time',
+            config.getfloat('smooth_time', None, minval=0.), minval=0.)
         for key in RETRACT_KEYS:
             setattr(self, key, config.getfloat(key, None, minval=0.))
         self.standby_temp = config.getfloat('standby_temp', 0., minval=0.)
@@ -2199,6 +2606,8 @@ class ToolParams:
     def status(self):
         out = {'heater': self.heater, 'extruder': self.extruder,
                'fan': self.fan, 'standby_temp': self.standby_temp,
+               'section': self.section,
+               'dock_sensor_pin': self.dock_sensor_pin,
                'pressure_advance': self.pressure_advance,
                'smooth_time': self.smooth_time}
         for key in RETRACT_KEYS:
@@ -2223,5 +2632,5 @@ def load_config(config):
 
 
 def load_config_prefix(config):
-    """[dragons_den T<n>] per-hotend sections"""
+    """[dragons_den T<n>]: the older name of [dd_tool T<n>]"""
     return ToolParams.from_config(config)

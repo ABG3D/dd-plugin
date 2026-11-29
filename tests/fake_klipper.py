@@ -84,6 +84,10 @@ class FakeConfig:
     def get_name(self):
         return self.name
 
+    def has_section(self, name):
+        # Sections other than this one are the objects tests added
+        return name in self.printer.objects
+
     def _get(self, option, default, parser, minval=None, maxval=None,
              above=None, below=None):
         if option not in self.options:
@@ -441,6 +445,26 @@ class FakeHeaterFan:
         return {'speed': self.speed, 'rpm': None}
 
 
+class FakeConfigfile:
+    """klippy/configfile.py PrinterConfig: `config` is the merged config
+    Klipper started with, `pending` the SAVE_CONFIG items."""
+    def __init__(self):
+        self.config = {}
+        self.pending = {}
+        self.removed = []
+
+    def get_status(self, eventtime):
+        return {'config': self.config,
+                'save_config_pending_items': self.pending}
+
+    def set(self, section, option, value):
+        self.pending.setdefault(section, {})[option] = value
+
+    def remove_section(self, section):
+        self.pending.pop(section, None)
+        self.removed.append(section)
+
+
 class FakeFirmwareRetraction:
     def __init__(self):
         self.values = {'retract_length': 0.8, 'retract_speed': 35.,
@@ -496,6 +520,8 @@ class FakePrinter:
         self.objects['toolhead'] = self.toolhead
         self.extruder = FakeExtruder()
         self.objects['extruder'] = self.extruder
+        self.configfile = FakeConfigfile()
+        self.objects['configfile'] = self.configfile
         self.heaters = FakeHeaters()
         self.heaters.add(self.extruder.heater)
         self.objects['heaters'] = self.heaters
@@ -513,6 +539,8 @@ class FakePrinter:
     def load_object(self, config, section):
         if section == 'heaters':
             return self.heaters
+        if section in self.objects:
+            return self.objects[section]
         if section == 'buttons':
             if 'buttons' not in self.objects:
                 self.objects['buttons'] = FakeButtons(self.reactor)
@@ -630,6 +658,21 @@ class FakePrinter:
             self.heaters.set_temperature(self.extruder.heater,
                                          float(gcmd.params.get('S', 0)), wait)
 
+        def pid_calibrate(gcmd):
+            # Klipper stores the result for SAVE_CONFIG
+            name = gcmd.params['HEATER']
+            self.heaters.lookup_heater(name)
+            section = name if name in self.objects and hasattr(
+                self.objects[name], 'get_heater') else 'heater_generic ' + name
+            self.pid_runs.append((name, float(gcmd.params['TARGET'])))
+            cf = self.configfile
+            cf.set(section, 'control', 'pid')
+            cf.set(section, 'pid_Kp', '%.3f' % 21.5)
+            cf.set(section, 'pid_Ki', '%.3f' % 1.25)
+            cf.set(section, 'pid_Kd', '%.3f' % 92.4)
+
+        self.pid_runs = []
+        g.register_command('PID_CALIBRATE', pid_calibrate)
         self.activations = []
         self.temp_waits = []
         g.register_command('ACTIVATE_EXTRUDER', activate)

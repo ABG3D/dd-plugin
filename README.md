@@ -8,7 +8,7 @@ Klipper plugin for the **Dragons Den** automated hotend changer (v0.0.1).
 - Wizards run as native Klipper action prompts, so they work in **Mainsail and Fluidd** with no frontend changes
 - A **Dragons Den** entry in Mainsail's left sidebar opens a control panel for settings, calibration, tool changes and the USB camera view
 - Optional **toolhead and per-dock sensors**: the attached tool is detected automatically (also when you swap a hotend by hand), every dock and pickup is checked, and a hotend lost mid-print pauses the print
-- Dock coordinates, tool offsets and the active tool persist in `dragonsnest.cfg` across restarts
+- Everything lives in **`dragons-den/dragonsnest.cfg`**, per hotend: heater, thermistor, PID, hotend fan, dock sensor, dock coordinates, XYZ offset and pressure advance. The plugin saves calibration and PID results there in place, keeping your comments
 - All commands use the `DD_` prefix (`DD_CALIBRATE_DOCKS`, `DD_STATUS`, `DD_SET_CONFIG`, ...)
 
 > **Status:** v0.0.1 has been tested against mocked Klipper objects only (`tests/`), not on a printer yet. Run the first tool changes slowly and keep a hand near the power switch.
@@ -17,7 +17,8 @@ Klipper plugin for the **Dragons Den** automated hotend changer (v0.0.1).
 
 ```
 klippy/extras/dragons_den.py           Klipper module ([dragons_den])
-config/dragonsnest.cfg                 Config template + persisted state
+klippy/extras/dd_tool.py               Loads the per-hotend [dd_tool T<n>] sections
+dragons-den/dragonsnest.cfg            Config template: [dragons_den] + every hotend's sections
 moonraker/dragons_den.py               Moonraker component (serves the pages below)
 moonraker/dragons_den_panel.html       Dragons Den control panel (Mainsail sidebar)
 moonraker/dragons_den_camera.html      Standalone camera page: live feed, crosshair, jog, Save
@@ -98,19 +99,19 @@ pin: EBBCan:PA1
 heater: extruder1
 ```
 
-### Tool mapping (`dragonsnest.cfg`)
+### Tool mapping (`[dd_tool T<n>]`)
 
 ```ini
 [dragons_den]
 shared_extruder: extruder
 
-[dragons_den T0]
+[dd_tool T0]
 tool_number: 0
 extruder: extruder              # shared motion
 heater: extruder                # T0's heater
 fan: hotend_fan
 
-[dragons_den T1]
+[dd_tool T1]
 tool_number: 1
 extruder: extruder              # shared motion
 heater: extruder1               # T1's heater-only section
@@ -119,17 +120,17 @@ pressure_advance: 0.055
 standby_temp: 150
 ```
 
-The `[dragons_den T<n>]` sections are optional. Without one, T0 uses `extruder` and `hotend_fan`. Tn uses `extruder<n>` if it exists (else `[heater_generic hotend_t<n>]`, else the shared extruder's heater), and `hotend_fan<n>` if it exists. `extruder:` must name the shared extruder, `tool_number:` must match the section, and the fan must watch that hotend's heater. Otherwise Klipper stops with a config error that says what to fix.
+All of these sections live in `dragons-den/dragonsnest.cfg` (see [Persistence](#persistence-dragons-dendragonsnestcfg)). The `[dd_tool T<n>]` sections are optional; the older name `[dragons_den T<n>]` still works. Without one, T0 uses `extruder` and `hotend_fan`. Tn uses `extruder<n>` if it exists (else `[heater_generic hotend_t<n>]`, else the shared extruder's heater), and `hotend_fan<n>` if it exists. `extruder:` must name the shared extruder, `tool_number:` must match the section, and the fan must watch that hotend's heater. Otherwise Klipper stops with a config error that says what to fix.
 
 ### What changes with the hotend
 
-- **Offsets.** Each tool's calibrated XYZ offset, stored in `dragonsnest.cfg`, is applied with `SET_GCODE_OFFSET` on every change.
+- **Offsets.** Each tool's calibrated XYZ offset, stored in its `[dd_tool Tn]` section, is applied with `SET_GCODE_OFFSET` on every change.
 - **Temperature commands.** `M104` / `M109` without `T` set the **active hotend's** heater (`extruder1` while T1 is on), even though `extruder` stays the active motion extruder. `M104 T<n>` sets `T<n>`'s heater (`redirect_temp_commands`).
 - **`min_extrude_temp`.** Extrusion on the shared extruder is checked against the active hotend's heater, so T1 can print while T0's heater is off, and a cold T1 can't extrude. Lock and unlock moves are checked against the hotend being locked; if it is cold they use `FORCE_MOVE` (needs `enable_force_move: True` under `[force_move]`).
 - **Heater handoff.** When the two hotends use different heaters, the incoming hotend is heated to the outgoing hotend's target while it is still docked. Once docked, the outgoing hotend drops to its `standby_temp` (default off). The change then waits until the new hotend is within `temp_tolerance` (`wait_for_temp`).
 - **Pressure advance and retraction.** `SET_PRESSURE_ADVANCE EXTRUDER=<shared_extruder>` and `SET_RETRACTION` (with `[firmware_retraction]`) apply the hotend's own values on every change, a hand swap or `DD_SET_ACTIVE_TOOL`. A hotend without its own value gets the shared extruder's configured values.
 
-`DD_SET_TOOL_PARAMS TOOL=1 HEATER=extruder1 FAN=hotend_fan1 PRESSURE_ADVANCE=0.05` changes these live and saves them to the `[dragons_den T1]` section of `dragonsnest.cfg`. The panel's **Hotends** card does the same for the heater and fan.
+`DD_SET_HOTEND TOOL=1 HEATER=extruder1 FAN=hotend_fan1 PRESSURE_ADVANCE=0.05` changes these and saves them to the `[dd_tool T1]` section of `dragons-den/dragonsnest.cfg`; pressure advance applies at once. The panel's **Hotends** card does the same.
 
 ## Toolhead and dock sensors
 
@@ -178,18 +179,21 @@ The installer:
 - symlinks `klippy/extras/dragons_den.py` into `~/klipper/klippy/extras/`
 - symlinks the Moonraker component into `~/moonraker/moonraker/components/`
 - adds both symlinks to the Klipper and Moonraker `.git/info/exclude` files so `update_manager` doesn't report those repos as dirty
-- copies `config/dragonsnest.cfg` into `~/printer_data/config/`, but only if that file doesn't exist yet. It is copied, not linked, because the plugin writes to it.
+- symlinks `klippy/extras/dd_tool.py` too, which Klipper needs for the `[dd_tool T<n>]` sections
+- creates `~/printer_data/config/dragons-den/` and copies `dragons-den/dragonsnest.cfg` into it, but only if that file doesn't exist yet. It is copied, not linked, because the plugin writes to it.
+- moves an older `~/printer_data/config/dragonsnest.cfg` into `dragons-den/` (if `dragons-den/dragonsnest.cfg` already exists, the old file is renamed `dragonsnest.cfg.old` instead), and changes `[include dragonsnest.cfg]` in `printer.cfg` to `[include dragons-den/dragonsnest.cfg]`, keeping a backup as `printer.cfg.dd-backup`
 - adds the **Dragons Den** sidebar entry to Mainsail by merging into `~/printer_data/config/.theme/navi.json` and `custom.css`. Your own entries and styles are kept: the Dragons Den link is matched by its URL, and its CSS sits between `dragons_den` marker comments, so re-running the installer replaces it instead of duplicating it. An invalid existing `navi.json` is left untouched and reported.
 - restarts `klipper` and `moonraker`
 
-Options: `-k <klipper dir>`, `-m <moonraker dir>`, `-c <config dir>`, `-n` (don't restart), `-s` (skip the Mainsail sidebar entry), `-u` (uninstall: removes the symlinks and the sidebar entry, keeps `dragonsnest.cfg`).
+Options: `-k <klipper dir>`, `-m <moonraker dir>`, `-c <config dir>`, `-n` (don't restart), `-s` (skip the Mainsail sidebar entry), `-u` (uninstall: removes the symlinks and the sidebar entry, keeps `dragons-den/`).
 
 ### 2. printer.cfg
 
-Add the include and edit `[dragons_den]` in `dragonsnest.cfg`:
+1. **Move** your `[extruder]` section and the hotend's `[heater_fan]` from `printer.cfg` into `dragons-den/dragonsnest.cfg`, replacing the examples there, and delete them from `printer.cfg`. Then fill in the `[extruder1]`.. and `[heater_fan hotend_fan1]`.. sections with each further hotend's heater, thermistor and fan pins. Options left in `printer.cfg`, or in its `SAVE_CONFIG` block, override this file; `DD_STATUS` and the panel list any that do.
+2. Add the include:
 
 ```ini
-[include dragonsnest.cfg]
+[include dragons-den/dragonsnest.cfg]
 ```
 
 Minimum settings:
@@ -201,7 +205,7 @@ kinematics_type: floating_gantry   # or fixed_gantry
 probe_type: usb_camera             # or eddy / sexball
 ```
 
-If you include the file from a subfolder (`[include dragons/dragonsnest.cfg]`), also set `nest_file: ~/printer_data/config/dragons/dragonsnest.cfg`.
+The plugin finds the file at `dragons-den/dragonsnest.cfg` next to `printer.cfg`; a file still at `~/printer_data/config/dragonsnest.cfg` is used if there is none there (with a warning in `klippy.log`). Keep it elsewhere only with `nest_file:`.
 
 If you already have `T0`, `T1`, ... macros, remove them or set `register_t_commands: False` and call `DD_SELECT_TOOL TOOL=n` from your own macros.
 
@@ -241,14 +245,14 @@ The panel polls Klipper once a second and sends every action as a G-code command
 | **Wizard** (while one runs) | Mirrors the open action prompt: instructions, jog buttons, Accept/OK/Save, Cancel |
 | **Paper Z-Test (TESTZ)** (while Klipper's manual probe is active) | Current Z, `TESTZ` −1/−0.1/−0.05/−0.01 and +0.01/+0.05/+0.1/+1, Accept, Abort |
 | **Attached Tool** | Large live indicator: `T0`..`Tn`, `None`, `Detached` or `Error` (sensors disagree), with badges for the toolhead sensor and every dock sensor (`seated`, `empty` or `n/a`), and the attached hotend's heater temperature / target and fan speed. With dock sensors off, the dock badges are hidden and an **Active Tool Override** selector (`None`, `T0`..`Tn`) appears |
-| **Hotends** | One row per hotend: its heater, live temperature / target, heater fan and fan speed, with inputs to change the heater and `heater_fan` (saved to `[dragons_den Tn]` with `DD_SET_TOOL_PARAMS`) |
+| **Hotends** | One row per hotend: its heater, live temperature / target, heater fan and fan speed, with inputs to change the heater and `heater_fan`. **Hotend hardware** edits the selected hotend's heater pin, thermistor `sensor_type` / `sensor_pin`, max power, max temp, `min_extrude_temp`, PID `Kp` / `Ki` / `Kd` (or **PID Tune** at a target), fan pin, `heater_temp` and max power, pressure advance and smooth time, and dock sensor pin. **Save hotend to dragonsnest.cfg** sends only the changed fields (`DD_SET_HOTEND`). A red alert lists `dragonsnest.cfg` values that another file overrides |
 | **Tool Control & Status** | `T0`..`Tn` quick select, Dock Active Tool, Home All, active tool, homed axes, position, dock sensor / dock / offset table, set the attached tool without motion |
 | **Dock Calibration** | Calibrate All Docks, Calibrate T0..Tn (one tool each), Test Slow Dock; shows the front-dock limit and `+Y` clearance |
 | **Offset Calibration** | Calibrate Offsets and Paper Z-Test for the selected tool, plus the controls of the running `probe_type` only: the USB camera live view (crosshair, Z-focus circle, 0.01 / 0.05 / 0.1 / 1.0 mm jog, Save), or the sexball or eddy instructions |
-| **Settings & Persistence** | Common options (`tool_count`, `kinematics_type`, `dock_x_travel`, `lock_retract_dist`, `clear_y_dist`, `front_dock_max_y`, `probe_start_z`, `probe_type`), sensors (`toolhead_sensor_pin`, the **Enable Dock Sensors** switch, which saves at once, and `dock_sensor_pin_t0`..`tn`, shown only while the switch is on), then only the selected probe's options: sexball `ball_od`, `ball_center`, `ball_clearance`; eddy `eddy_xy_target`, `eddy_z_point`, `eddy_probe_method`; usb_camera `camera_position`, `camera_url`, `camera_circle_px`. **Save to dragonsnest.cfg** saves the visible fields only. Values saved but not yet applied (Klipper needs a restart) stay shown in the form |
+| **Settings & Persistence** | Common options (`tool_count`, `kinematics_type`, `dock_x_travel`, `lock_retract_dist`, `clear_y_dist`, `front_dock_max_y`, `probe_start_z`, `probe_type`), sensors (`toolhead_sensor_pin`, the **Enable Dock Sensors** switch, which saves at once, and the T0..Tn dock sensor pins, shown only while the switch is on and saved as `dock_sensor_pin` in each `[dd_tool Tn]`), then only the selected probe's options: sexball `ball_od`, `ball_center`, `ball_clearance`; eddy `eddy_xy_target`, `eddy_z_point`, `eddy_probe_method`; usb_camera `camera_position`, `camera_url`, `camera_circle_px`. **Save to dragonsnest.cfg** saves the visible fields only. Values saved but not yet applied (Klipper needs a restart) stay shown in the form |
 | **Console** | Recent G-code responses |
 
-**Saving settings** writes the values into the `[dragons_den]` section of `dragonsnest.cfg` (`DD_SET_CONFIG`). Existing lines are replaced, commented-out options are uncommented in place, comments and the state block are kept. Klipper reads its config only at startup, so the panel then shows a **Restart Klipper** button. The settings must live in `dragonsnest.cfg`; if you moved `[dragons_den]` into `printer.cfg`, edit them there instead.
+**Saving settings** writes the values into the `[dragons_den]` section of `dragons-den/dragonsnest.cfg` (`DD_SET_CONFIG`); dock sensor pins go to each `[dd_tool Tn]`. Existing lines are replaced, commented-out options are uncommented in place, comments and the state block are kept. Klipper reads its config only at startup, so the panel then shows a **Restart Klipper** button. The settings must live in `dragonsnest.cfg`; if you moved `[dragons_den]` into `printer.cfg`, edit them there instead.
 
 ## Configuration reference
 
@@ -281,14 +285,14 @@ The panel polls Klipper once a second and sends every action as a G-code command
 | `camera_circle_px` | `60` | usb_camera: default focus circle radius (stream pixels) |
 | `paper_test_point` | bed center | Bed spot `x, y` for `DD_PAPER_TEST` |
 | `toolhead_sensor_pin` | (none) | Switch that is triggered while a hotend is seated on the toolhead |
-| `dock_sensor_pin_t0` .. `dock_sensor_pin_t<n-1>` | (none) | Switch that is triggered while that tool is seated in its dock |
+| `dock_sensor_pin_t0` .. `dock_sensor_pin_t<n-1>` | (none) | Older place for the dock sensor pins; `dock_sensor_pin` in `[dd_tool Tn]` wins. `DD_SET_CONFIG` moves them there |
 | `dock_sensors_enabled` | `True` | `False` ignores all dock sensor pins (not registered, not required). The active tool is then tracked by tool changes, `DD_SET_ACTIVE_TOOL` and `dragonsnest.cfg` |
 | `pause_on_detach` | `True` | `PAUSE` when the toolhead loses its hotend during a print |
 | `detach_gcode` | (none) | Extra G-code run when a hotend is lost during a print |
 | `sensor_settle_time` | `0.3` | Seconds to wait for the sensor pins after a dock or pickup before checking them |
-| `nest_file` | next to `printer.cfg` | Path of `dragonsnest.cfg` |
+| `nest_file` | `dragons-den/dragonsnest.cfg` next to `printer.cfg` | Path of `dragonsnest.cfg` |
 
-Per-hotend options go in an optional `[dragons_den T<n>]` section:
+Per-hotend options go in a `[dd_tool T<n>]` section (older name: `[dragons_den T<n>]`):
 
 | Option | Default | Description |
 |---|---|---|
@@ -296,26 +300,112 @@ Per-hotend options go in an optional `[dragons_den T<n>]` section:
 | `extruder` | `shared_extruder` | Motion extruder; must be the shared extruder |
 | `heater` | T0: `extruder`; Tn: `extruder<n>`, else `hotend_t<n>`, else the shared extruder's heater | Heater of this hotend (a heater-only `[extruderN]` or a `heater_generic`) |
 | `fan` | `hotend_fan` (T0) / `hotend_fan<n>` when defined | `[heater_fan <name>]` of this hotend; must watch its heater |
-| `pressure_advance` / `smooth_time` | shared extruder's values | Applied with `SET_PRESSURE_ADVANCE` on pickup |
+| `dock_sensor_pin` | (none) | Switch triggered while this hotend sits in its dock |
+| `dock_x` / `dock_y` / `dock_z` | (written) | Dock entry point, written by `DD_CALIBRATE_DOCKS` (`dock_z` on a floating gantry only) |
+| `offset_x` / `offset_y` / `offset_z` | (written) | XYZ offset from T0, written by `DD_CALIBRATE_OFFSETS`, `DD_PAPER_TEST` and `DD_SET_OFFSET` (0 for T0) |
+| `pressure_advance` / `pressure_advance_smooth_time` | shared extruder's values | Applied with `SET_PRESSURE_ADVANCE` on pickup (`smooth_time` is the older name) |
 | `retract_length` / `retract_speed` / `unretract_extra_length` / `unretract_speed` | `[firmware_retraction]` values | Applied with `SET_RETRACTION` on pickup |
 | `standby_temp` | `0` | Target of this hotend's heater once docked (only when the next hotend uses a different heater) |
 
-## Persistence (`dragonsnest.cfg`)
+## Persistence (`dragons-den/dragonsnest.cfg`)
 
-Everything you write in `dragonsnest.cfg` is left untouched. The plugin appends and maintains a block at the bottom:
+`~/printer_data/config/dragons-den/dragonsnest.cfg` holds **every setting of every hotend**, each one self-contained:
 
-```
+```ini
+[dragons_den]                   # global options
+tool_count: 2
+...
+
+[extruder]                      # T0: shared stepper pins + T0 heater
+step_pin: EBBCan:PD0            #   (dir_pin, enable_pin, rotation_distance, ...)
+heater_pin: EBBCan:PB13
+sensor_type: ATC Semitec 104NT-4-R025H42G
+sensor_pin: EBBCan:PA3
+min_temp: 0
+max_temp: 300
+max_power: 1.0
+min_extrude_temp: 170
+control: pid
+pid_Kp: 22.2
+pid_Ki: 1.08
+pid_Kd: 114
+
+[heater_fan hotend_fan]         # T0 hotend fan
+pin: EBBCan:PA0
+max_power: 1.0
+heater: extruder
+heater_temp: 50.0
+
+[dd_tool T0]                    # T0 mapping, dock, offset, tuning
+tool_number: 0
+extruder: extruder
+heater: extruder
+fan: hotend_fan
+dock_sensor_pin: ^PG12
+dock_x: 50
+dock_y: 10
+offset_x: 0
+offset_y: 0
+offset_z: 0
+pressure_advance: 0.04
+pressure_advance_smooth_time: 0.04
+
+[extruder1]                     # T1: heater only, no stepper pins
+nozzle_diameter: 0.400
+filament_diameter: 1.750
+heater_pin: EBBCan:PB12
+sensor_type: ATC Semitec 104NT-4-R025H42G
+sensor_pin: EBBCan:PA4
+min_temp: 0
+max_temp: 300
+max_power: 1.0
+min_extrude_temp: 170
+control: pid
+pid_Kp: 22.2
+pid_Ki: 1.08
+pid_Kd: 114
+
+[heater_fan hotend_fan1]        # T1 hotend fan
+pin: EBBCan:PA1
+max_power: 1.0
+heater: extruder1
+heater_temp: 50.0
+
+[dd_tool T1]
+tool_number: 1
+extruder: extruder
+heater: extruder1
+fan: hotend_fan1
+dock_sensor_pin: ^PG13
+dock_x: 120.25
+dock_y: 10.5
+offset_x: 0.125
+offset_y: -0.25
+offset_z: 0.05
+pressure_advance: 0.045
+pressure_advance_smooth_time: 0.04
+
 #~# ---- Dragons Nest state (written by dragons_den; do not edit below) ----
 #~# [state]
 #~# active_tool = 1
-#~# [tool T1]
-#~# dock_x = 120.000000
-#~# dock_y = 10.000000
-#~# offset_x = 0.950000
-...
 ```
 
-Each line starts with `#`, so Klipper reads it as a comment. The plugin writes the block atomically every time a value changes. No `SAVE_CONFIG` or restart is needed.
+What writes where:
+
+| Saved by | Written to |
+|---|---|
+| `DD_CALIBRATE_DOCKS` | `dock_x`, `dock_y` (and `dock_z`) in `[dd_tool Tn]` |
+| `DD_CALIBRATE_OFFSETS`, `DD_PAPER_TEST`, `DD_SET_OFFSET` | `offset_x`, `offset_y`, `offset_z` in `[dd_tool Tn]` |
+| `DD_PID_CALIBRATE TOOL=n TARGET=t` | `control`, `pid_Kp`, `pid_Ki`, `pid_Kd` in the hotend's heater section (`[extruder]` / `[extruderN]`). The result is taken out of `SAVE_CONFIG`, so it can't be overridden by `printer.cfg` (Mainsail may still show a pending `SAVE_CONFIG`, which only clears an old autosaved PID) |
+| `DD_SET_HOTEND` / the panel's Hotends card | heater section: `heater_pin`, `sensor_type`, `sensor_pin`, `min_temp`, `max_temp`, `max_power`, `min_extrude_temp`, `control`, `pid_Kp/Ki/Kd`, `nozzle_diameter`, `filament_diameter`; `[heater_fan <fan>]`: `pin`, `max_power`, `heater_temp`; `[dd_tool Tn]`: `heater`, `fan`, `dock_sensor_pin`, pressure advance, retraction, `standby_temp` |
+| `DD_SET_CONFIG` / the panel's Settings card | `[dragons_den]` (dock sensor pins: `[dd_tool Tn]`) |
+| any change of the active tool, the T0 reference | the `#~#` block |
+
+Values are rewritten in place: an existing line is replaced, a commented-out one is uncommented, a missing one is added at the end of its section, and a missing section is appended. Comments, blank lines and every other section stay as they are, and each write is atomic. Docks and offsets need no restart. Hardware values (pins, thermistor, PID, fan) apply after a Klipper restart; the panel then shows **Restart Klipper**. `DD_SET_HOTEND` can also create a new hotend (`HEATER=extruder2` with `HEATER_PIN`, `SENSOR_TYPE`, `SENSOR_PIN`, plus `FAN_PIN`), filling in Klipper's other required options with defaults; tune its PID afterwards.
+
+At startup the plugin compares the file with the config Klipper actually runs. Values that `printer.cfg` (read after the include) or its `SAVE_CONFIG` block override are listed by `DD_STATUS`, `printer.dragons_den.config_conflicts` and the panel.
+
+Older files: docks and offsets in the old `#~# [tool Tn]` state block are read and moved into `[dd_tool Tn]` on the next save.
 
 ## First-run calibration
 
@@ -353,7 +443,7 @@ Run without arguments to pick a tool, or use `DD_CALIBRATE_OFFSETS TOOL=n`. T0 i
 2. Open the **Dragons Den** panel from Mainsail's sidebar (the live view is in its Offset Calibration card), or the standalone page `http://<printer>/server/dragons_den/camera`. The standalone page can also be added in Mainsail as a webcam with service **HTML/iframe** so it shows on the dashboard.
 3. Pick the tool and press **Start calibration**. The nozzle moves over the camera.
 4. Use the 0.01 / 0.05 / 0.1 / 1.0 mm jog buttons under the feed to center the nozzle on the crosshair, and use Z to focus it to the reference circle (the slider adjusts the circle size).
-5. Press **Save**. The plugin computes the offset from T0 and writes it to `dragonsnest.cfg`.
+5. Press **Save**. The plugin computes the offset from T0 and writes it to `offset_x`/`offset_y`/`offset_z` in that hotend's `[dd_tool Tn]` section.
 
 The printer prompt shows the same jog and Save controls if you'd rather stay in Mainsail/Fluidd.
 
@@ -373,7 +463,8 @@ The printer prompt shows the same jog and Save controls if you'd rather stay in 
 | `DD_PAPER_TEST [TOOL=n]` | Z-only offset by manual paper test (T0 first) |
 | `DD_CAMERA_SAVE` | Save during usb_camera calibration |
 | `DD_SET_CONFIG [OPTION=value ...]` | Write `[dragons_den]` options to `dragonsnest.cfg` (restart to apply). Accepts every option in the Settings card, e.g. `DD_SET_CONFIG PROBE_TYPE=eddy EDDY_XY_TARGET=120,130 CAMERA_URL="/webcam/?action=stream"` or `DD_SET_CONFIG DOCK_SENSORS_ENABLED=False TOOLHEAD_SENSOR_PIN=^PG11 DOCK_SENSOR_PIN_T0=none`. `=none` unsets an optional value |
-| `DD_SET_TOOL_PARAMS TOOL=n [HEATER=] [FAN=] [PRESSURE_ADVANCE=] [SMOOTH_TIME=] [RETRACT_LENGTH=] [RETRACT_SPEED=] [UNRETRACT_EXTRA_LENGTH=] [UNRETRACT_SPEED=] [STANDBY_TEMP=]` | Change a hotend's heater and tuning. Applied at once if it is on the toolhead, and saved to `[dragons_den Tn]` in `dragonsnest.cfg`; `=none` unsets a value |
+| `DD_SET_HOTEND TOOL=n [HEATER=] [FAN=] [DOCK_SENSOR_PIN=] [PRESSURE_ADVANCE=] [PRESSURE_ADVANCE_SMOOTH_TIME=] [RETRACT_LENGTH=] [RETRACT_SPEED=] [UNRETRACT_EXTRA_LENGTH=] [UNRETRACT_SPEED=] [STANDBY_TEMP=] [HEATER_PIN=] [SENSOR_TYPE=] [SENSOR_PIN=] [MIN_TEMP=] [MAX_TEMP=] [MAX_POWER=] [MIN_EXTRUDE_TEMP=] [CONTROL=] [PID_KP=] [PID_KI=] [PID_KD=] [NOZZLE_DIAMETER=] [FILAMENT_DIAMETER=] [FAN_PIN=] [FAN_MAX_POWER=] [FAN_HEATER_TEMP=]` | Change a hotend and save it to its sections in `dragons-den/dragonsnest.cfg`. Quote values with spaces: `SENSOR_TYPE="Generic 3950"`. Tuning applies at once; hardware after a restart; `=none` unsets an optional value. `DD_SET_TOOL_PARAMS` is the older name |
+| `DD_PID_CALIBRATE TOOL=n TARGET=t` | `PID_CALIBRATE` the hotend's heater and save the result to its heater section in `dragonsnest.cfg` |
 | `DD_JOG [X=] [Y=] [Z=]` / `DD_JOG_STEP STEP=` | Wizard jogging |
 | `DD_STATUS` | Print docks, offsets, active tool and sensor states |
 | `DD_ABORT` | Close the running wizard |
@@ -397,6 +488,7 @@ The tests mock Klipper's `printer`, `gcode`, `toolhead` (with step-counting step
 - all three offset modes and the paper Z-test
 - tool change kinematics and test docking
 - the shared extruder: every tool's lock moves and pressure advance on the one extruder, no extruder switching, per-hotend offsets, heater mapping and handoff, retraction, `M104`/`M109` redirection, `DD_SET_TOOL_PARAMS`
+- `dragons-den/dragonsnest.cfg`: the template's complete per-hotend sections, docks and offsets written to and read back from `[dd_tool Tn]`, comments kept, migration of the old state block and `[dragons_den Tn]`, `DD_SET_HOTEND` hardware writes and new hotends, `DD_PID_CALIBRATE`, override detection, `install.sh` migration
 - multi-hotend setups: `[extruder]` with the stepper plus heater-only `[extruder1]`/`[extruder2]`, per-hotend `[heater_fan]`, `min_extrude_temp` checked on the active hotend, rejected `[extruderN]` with a stepper, mismatched fans and non-shared `extruder:`
 - toolhead and dock sensors: hand-attachment detection, ambiguous states, checked docks and pickups, detachment mid-print
 - `dock_sensors_enabled` on and off: dock pins skipped, toolhead-only tracking, manual override, saving to `dragonsnest.cfg`

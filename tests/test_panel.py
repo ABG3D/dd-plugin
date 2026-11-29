@@ -13,7 +13,8 @@ import pytest
 
 import dragons_den
 from fake_klipper import CommandError, make_module
-from test_dragons_den import TEMPLATE, make, reload_state, setup_tools
+from test_dragons_den import (TEMPLATE, make, nest_path, reload_state,
+                              setup_tools)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -71,7 +72,7 @@ def test_prompt_is_mirrored_in_status(tmp_path):
 ######################################################################
 
 def test_save_settings_updates_dragonsnest(tmp_path):
-    nest = tmp_path / "dragonsnest.cfg"
+    nest = nest_path(tmp_path)
     shutil.copy(TEMPLATE, str(nest))
     printer, den = make(tmp_path)
     g = printer.gcode
@@ -103,7 +104,7 @@ def test_save_settings_updates_dragonsnest(tmp_path):
 
 
 def test_save_probe_specific_settings(tmp_path):
-    nest = tmp_path / "dragonsnest.cfg"
+    nest = nest_path(tmp_path)
     shutil.copy(TEMPLATE, str(nest))
     printer, _ = make(tmp_path)
     printer.gcode.run(
@@ -136,7 +137,7 @@ def test_settings_probe_groups():
 def test_save_settings_adds_missing_section(tmp_path):
     printer, _ = make(tmp_path)
     printer.gcode.run("DD_SET_CONFIG TOOL_COUNT=3")
-    assert user_section(tmp_path / "dragonsnest.cfg")['tool_count'] == '3'
+    assert user_section(nest_path(tmp_path))['tool_count'] == '3'
 
 
 @pytest.mark.parametrize("params", [
@@ -150,7 +151,7 @@ def test_save_settings_rejects_invalid(tmp_path, params):
     printer, _ = make(tmp_path)
     with pytest.raises(CommandError):
         printer.gcode.run(("DD_SET_CONFIG " + params).strip())
-    assert not (tmp_path / "dragonsnest.cfg").exists()
+    assert not nest_path(tmp_path).exists()
 
 
 ######################################################################
@@ -327,7 +328,10 @@ def test_install_sh_deploys_theme(tmp_path):
     assert out.returncode == 0, out.stderr
     link = klipper / "klippy" / "extras" / "dragons_den.py"
     assert os.path.islink(str(link))
-    assert (config / "dragonsnest.cfg").exists()
+    assert os.path.islink(str(klipper / "klippy" / "extras" / "dd_tool.py"))
+    assert (config / "dragons-den" / "dragonsnest.cfg").exists()
+    assert not (config / "dragonsnest.cfg").exists()
+    assert "[include dragons-den/dragonsnest.cfg]" in out.stdout
     assert "Dragons Den" in (config / ".theme" / "navi.json").read_text()
     assert (config / ".theme" / "custom.css").read_text() \
         .startswith("/* mine */")
@@ -336,7 +340,52 @@ def test_install_sh_deploys_theme(tmp_path):
     assert not os.path.lexists(str(link))
     assert not (config / ".theme" / "navi.json").exists()
     assert (config / ".theme" / "custom.css").read_text() == "/* mine */\n"
-    assert (config / "dragonsnest.cfg").exists()
+    assert (config / "dragons-den" / "dragonsnest.cfg").exists()
+    assert not os.path.lexists(
+        str(klipper / "klippy" / "extras" / "dd_tool.py"))
+
+
+def run_install(tmp_path, config):
+    klipper = tmp_path / "klipper"
+    (klipper / "klippy" / "extras").mkdir(parents=True, exist_ok=True)
+    args = ["bash", os.path.join(ROOT, "install.sh"), "-n", "-s",
+            "-k", str(klipper), "-m", str(tmp_path / "no-moonraker"),
+            "-c", str(config)]
+    out = subprocess.run(args, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    return out
+
+
+def test_install_sh_migrates_old_nest_and_include(tmp_path):
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "dragonsnest.cfg").write_text("[dragons_den]\ntool_count: 4\n")
+    (config / "printer.cfg").write_text(
+        "[include mainsail.cfg]\n[include dragonsnest.cfg]\n[printer]\n")
+    out = run_install(tmp_path, config)
+    nest = config / "dragons-den" / "dragonsnest.cfg"
+    assert nest.read_text() == "[dragons_den]\ntool_count: 4\n"
+    assert not (config / "dragonsnest.cfg").exists()
+    printer_cfg = (config / "printer.cfg").read_text()
+    assert "[include dragons-den/dragonsnest.cfg]" in printer_cfg
+    assert "[include dragonsnest.cfg]" not in printer_cfg
+    assert (config / "printer.cfg.dd-backup").exists()
+    assert "Add [include" not in out.stdout
+    # Running again keeps the user's file
+    nest.write_text("[dragons_den]\ntool_count: 5\n")
+    run_install(tmp_path, config)
+    assert "tool_count: 5" in nest.read_text()
+
+
+def test_install_sh_retires_duplicate_old_nest(tmp_path):
+    config = tmp_path / "config"
+    (config / "dragons-den").mkdir(parents=True)
+    (config / "dragons-den" / "dragonsnest.cfg").write_text("# new\n")
+    (config / "dragonsnest.cfg").write_text("# old\n")
+    run_install(tmp_path, config)
+    assert (config / "dragons-den" / "dragonsnest.cfg").read_text() == "# new\n"
+    assert not (config / "dragonsnest.cfg").exists()
+    assert (config / "dragonsnest.cfg.old").read_text() == "# old\n"
 
 
 ######################################################################
@@ -415,7 +464,12 @@ def test_panel_page_has_all_controls():
         "/server/files/config/.theme/custom.css",
         "Enable Dock Sensors", "DOCK_SENSORS_ENABLED=", "dock_sensor_pin_t",
         "Active Tool Override", "override-tool",
-        "hotend-table", "DD_SET_TOOL_PARAMS TOOL=", "HEATER=", "FAN=",
+        "hotend-table", "DD_SET_HOTEND TOOL=", "HEATER=", "FAN=",
+        'data-hw="HEATER_PIN"', 'data-hw="SENSOR_TYPE"', 'data-hw="SENSOR_PIN"',
+        'data-hw="PID_KP"', 'data-hw="PID_KI"', 'data-hw="PID_KD"',
+        'data-hw="FAN_PIN"', 'data-hw="FAN_HEATER_TEMP"',
+        'data-hw="PRESSURE_ADVANCE"', "DD_PID_CALIBRATE TOOL=",
+        "config_conflicts", "dragons-den/dragonsnest.cfg",
         "heaters=available_heaters", "heater_fan ", "fan_speed",
     ]:
         assert needle in html, needle
@@ -448,3 +502,15 @@ def test_theme_css_has_no_hardcoded_colors():
     css = open(os.path.join(ROOT, "mainsail", "custom.css")).read()
     import re
     assert not re.search(r"#[0-9a-fA-F]{3,6}\b|rgb\(", css)
+
+
+def test_panel_hardware_fields_are_hotend_params():
+    """Every data-hw field is a DD_SET_HOTEND parameter."""
+    import re
+    html = open(os.path.join(ROOT, "moonraker",
+                             "dragons_den_panel.html")).read()
+    fields = set(re.findall(r'data-hw="([A-Z_]+)"', html))
+    known = set(p for p, _, _ in dragons_den.HEATER_HW + dragons_den.FAN_HW)
+    known |= set(p for p, _, _ in dragons_den.TOOL_FLOATS)
+    known.add('DOCK_SENSOR_PIN')
+    assert fields and fields <= known

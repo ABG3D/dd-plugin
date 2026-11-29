@@ -68,6 +68,12 @@
   .v-btn.bg-warning { background: rgb(var(--v-theme-warning)); color: #fff; }
   .v-btn.bg-error { background: rgb(var(--v-theme-error)); color: #fff; }
   .v-btn.v-btn--active { box-shadow: 0 0 0 2px rgb(var(--v-theme-primary)); }
+  .subhead { font-size: 14px; font-weight: 500; margin: 16px 0 4px; }
+  .hw-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
+  .hw-grid fieldset { border: 1px solid rgba(var(--v-theme-on-surface), var(--v-border-opacity)); border-radius: 4px; margin: 0; padding: 6px 10px; }
+  .hw-grid legend { font-size: 12px; opacity: .7; padding: 0 4px; }
+  .hw-grid label { display: block; font-size: 12px; margin: 4px 0; }
+  .hw-grid label input { display: block; width: 100%; box-sizing: border-box; }
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
   th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid rgba(var(--v-theme-on-surface), var(--v-border-opacity)); }
   th { color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity)); font-weight: 500; }
@@ -158,7 +164,49 @@
       </table>
       <datalist id="heater-list"></datalist>
       <datalist id="fan-list"></datalist>
-      <div class="hint">Saves to <code>[dragons_den Tn]</code> in dragonsnest.cfg with DD_SET_TOOL_PARAMS and applies at once. Heaters are the heater-only <code>[extruderN]</code> sections; fans are <code>[heater_fan …]</code> sections.</div>
+      <div class="hint">Saves to <code>[dd_tool Tn]</code> in dragons-den/dragonsnest.cfg with DD_SET_HOTEND and applies at once. Heaters are <code>[extruder]</code> (T0) and the heater-only <code>[extruderN]</code> sections; fans are <code>[heater_fan …]</code> sections.</div>
+      <div class="v-alert error hidden" id="conflict-alert"></div>
+
+      <h3 class="subhead">Hotend hardware</h3>
+      <div class="row">
+        <span class="hint">Hotend:</span>
+        <select id="hw-tool" style="width:auto"></select>
+        <span class="hint" id="hw-sections"></span>
+      </div>
+      <div class="hw-grid" id="hw-fields">
+        <fieldset><legend>Heater &amp; thermistor</legend>
+          <label>Heater pin <input data-hw="HEATER_PIN" data-src="heater.heater_pin" placeholder="EBBCan:PB13"></label>
+          <label>Thermistor sensor_type <input data-hw="SENSOR_TYPE" data-src="heater.sensor_type" placeholder="Generic 3950"></label>
+          <label>Thermistor sensor_pin <input data-hw="SENSOR_PIN" data-src="heater.sensor_pin" placeholder="EBBCan:PA3"></label>
+          <label>Max power <input data-hw="MAX_POWER" data-src="heater.max_power" inputmode="decimal"></label>
+          <label>Max temp <input data-hw="MAX_TEMP" data-src="heater.max_temp" inputmode="decimal"></label>
+          <label>min_extrude_temp <input data-hw="MIN_EXTRUDE_TEMP" data-src="heater.min_extrude_temp" inputmode="decimal"></label>
+        </fieldset>
+        <fieldset><legend>PID</legend>
+          <label>Kp <input data-hw="PID_KP" data-src="heater.pid_Kp" inputmode="decimal"></label>
+          <label>Ki <input data-hw="PID_KI" data-src="heater.pid_Ki" inputmode="decimal"></label>
+          <label>Kd <input data-hw="PID_KD" data-src="heater.pid_Kd" inputmode="decimal"></label>
+          <div class="row">
+            <input id="pid-target" value="245" inputmode="decimal" style="width:5em"> °C
+            <button class="v-btn" id="pid-btn">PID Tune</button>
+          </div>
+        </fieldset>
+        <fieldset><legend>Hotend fan</legend>
+          <label>Fan pin <input data-hw="FAN_PIN" data-src="fan.pin" placeholder="EBBCan:PA0"></label>
+          <label>heater_temp <input data-hw="FAN_HEATER_TEMP" data-src="fan.heater_temp" inputmode="decimal"></label>
+          <label>Max power <input data-hw="FAN_MAX_POWER" data-src="fan.max_power" inputmode="decimal"></label>
+        </fieldset>
+        <fieldset><legend>Tool</legend>
+          <label>Pressure advance <input data-hw="PRESSURE_ADVANCE" data-src="pressure_advance" inputmode="decimal"></label>
+          <label>PA smooth time <input data-hw="PRESSURE_ADVANCE_SMOOTH_TIME" data-src="smooth_time" inputmode="decimal"></label>
+          <label>Dock sensor pin <input data-hw="DOCK_SENSOR_PIN" data-src="dock_sensor_pin" placeholder="^PG12"></label>
+        </fieldset>
+      </div>
+      <div class="row">
+        <button class="v-btn bg-primary" id="hw-save">Save hotend to dragonsnest.cfg</button>
+        <button class="v-btn" id="hw-reset">Reset</button>
+        <span class="hint">Pins, thermistor, PID and fan apply after a Klipper restart; pressure advance at once.</span>
+      </div>
     </div>
   </section>
 
@@ -523,7 +571,7 @@
         save.onclick = () => {
           const hv = heater.value.trim(), fv = fan.value.trim();
           heater.dataset.dirty = fan.dataset.dirty = '';
-          gcode('DD_SET_TOOL_PARAMS TOOL=' + i + (hv ? ' HEATER=' + hv : '') + ' FAN=' + (fv || 'none'));
+          gcode('DD_SET_HOTEND TOOL=' + i + (hv ? ' HEATER=' + hv : '') + ' FAN=' + (fv || 'none'));
         };
         heater.oninput = fan.oninput = (ev) => { ev.target.dataset.dirty = '1'; };
         row = el('tr', { dataset: { tool: i } }, [
@@ -544,7 +592,55 @@
       }
     }
     tbody.querySelectorAll('tr[data-tool]').forEach(r => { if (Number(r.dataset.tool) >= n) r.remove(); });
+
+    const conflicts = dd.config_conflicts || [];
+    $('conflict-alert').classList.toggle('hidden', !conflicts.length);
+    $('conflict-alert').textContent = conflicts.length
+      ? 'Klipper is not running these dragonsnest.cfg values: ' + conflicts.join('; ') +
+        '. Remove them from printer.cfg (or its SAVE_CONFIG block) so dragonsnest.cfg applies.' : '';
+
+    const sel = $('hw-tool');
+    if (sel.options.length !== n) {
+      const prev = sel.value; sel.innerHTML = '';
+      for (let i = 0; i < n; i++) sel.add(new Option('T' + i, i));
+      sel.value = prev !== '' && Number(prev) < n ? prev : Math.max(active, 0);
+    }
+    fillHardware(false);
   }
+
+  // ---- Per-hotend hardware editor ----
+  function hwTool() { return ((st.dragons_den || {}).tools || {})['T' + $('hw-tool').value] || {}; }
+  function pick(obj, path) { return path.split('.').reduce((o, k) => (o || {})[k], obj); }
+  function hwInputs() { return Array.from(document.querySelectorAll('#hw-fields input[data-hw]')); }
+  function fillHardware(force) {
+    const h = hwTool(), hw = h.hardware || {};
+    $('hw-sections').textContent = hw.heater_section
+      ? '[' + hw.heater_section + '] · [' + hw.fan_section + '] · [dd_tool T' + $('hw-tool').value + ']' : '';
+    for (const inp of hwInputs()) {
+      if (!force && (inp.dataset.dirty || document.activeElement === inp)) continue;
+      const v = pick(Object.assign({}, h, { heater: hw.heater, fan: hw.fan }), inp.dataset.src);
+      inp.value = v === null || v === undefined ? '' : v;
+      inp.dataset.dirty = '';
+    }
+  }
+  function quote(v) { return /[\s"=]/.test(v) ? '"' + v.replace(/"/g, '') + '"' : v; }
+  for (const inp of hwInputs()) inp.oninput = () => { inp.dataset.dirty = '1'; };
+  $('hw-tool').onchange = () => fillHardware(true);
+  $('hw-reset').onclick = () => fillHardware(true);
+  $('hw-save').onclick = () => {
+    const parts = [];
+    for (const inp of hwInputs()) {
+      if (!inp.dataset.dirty) continue;
+      const v = inp.value.trim();
+      const optional = ['PRESSURE_ADVANCE', 'PRESSURE_ADVANCE_SMOOTH_TIME', 'DOCK_SENSOR_PIN'].includes(inp.dataset.hw);
+      if (!v && !optional) continue;
+      parts.push(inp.dataset.hw + '=' + (v ? quote(v) : 'none'));
+    }
+    if (!parts.length) { toast('No hotend fields changed'); return; }
+    hwInputs().forEach(i => { i.dataset.dirty = ''; });
+    gcode('DD_SET_HOTEND TOOL=' + $('hw-tool').value + ' ' + parts.join(' '));
+  };
+  $('pid-btn').onclick = () => gcode('DD_PID_CALIBRATE TOOL=' + $('hw-tool').value + ' TARGET=' + Number($('pid-target').value));
 
   function render() {
     const dd = st.dragons_den, th = st.toolhead, wh = st.webhooks || {};
