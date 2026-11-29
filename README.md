@@ -24,6 +24,7 @@ moonraker/dragons_den_panel.html       Dragons Den control panel (Mainsail sideb
 moonraker/dragons_den_camera.html      Standalone camera page: live feed, crosshair, jog, Save
 mainsail/navi.json, mainsail/custom.css  Mainsail sidebar entry and its styling
 scripts/theme_install.py               Merges the sidebar entry into <config>/.theme/
+scripts/check_deploy.py                Checks why the sidebar entry is missing (install.sh -v)
 install.sh                             Symlink installer
 tests/                                 pytest suite with Klipper mocks
 ```
@@ -185,7 +186,7 @@ The installer:
 - adds the **Dragons Den** sidebar entry to Mainsail by merging into `~/printer_data/config/.theme/navi.json` and `custom.css`. Your own entries and styles are kept: the Dragons Den link is matched by its URL, and its CSS sits between `dragons_den` marker comments, so re-running the installer replaces it instead of duplicating it. An invalid existing `navi.json` is left untouched and reported.
 - restarts `klipper` and `moonraker`
 
-Options: `-k <klipper dir>`, `-m <moonraker dir>`, `-c <config dir>`, `-n` (don't restart), `-s` (skip the Mainsail sidebar entry), `-u` (uninstall: removes the symlinks and the sidebar entry, keeps `dragons-den/`).
+Options: `-k <klipper dir>`, `-m <moonraker dir>`, `-c <config dir>`, `-n` (don't restart), `-s` (skip the Mainsail sidebar entry), `-u` (uninstall: removes the symlinks and the sidebar entry, keeps `dragons-den/`). `-v` only checks the deployment (see [Sidebar entry missing](#sidebar-entry-missing)). After installing, the installer runs the file part of that check.
 
 ### 2. printer.cfg
 
@@ -235,6 +236,21 @@ Reload Mainsail in the browser. A **Dragons Den** item with a nozzle icon appear
 The panel has no colour scheme of its own. It uses Vuetify's theme variables (`--v-theme-*`) and class names (`v-card`, `v-btn`, `v-chip`), and fills the variables from Mainsail's saved UI settings: light or dark mode and your primary colour. It also loads your `.theme/custom.css`, so your own theme overrides apply. The sidebar entry adds no colours either.
 
 Fluidd has no sidebar extension mechanism. Open the panel URL directly, or use the same wizards there through Klipper's action prompts.
+
+### Sidebar entry missing
+
+Mainsail builds its sidebar from its own pages plus the links in `.theme/navi.json`. It finds that file through Moonraker's listing of `config/.theme` **when the page loads**, and each link can be switched off in Mainsail's **Settings → Navigation**. There is no `custom.js` hook: Mainsail never runs JavaScript from `.theme`, so a script can't add or mount the entry. If **Dragons Den** doesn't show up, run this on the printer:
+
+```bash
+~/dd-plugin/install.sh -v
+```
+
+It checks every link in the chain and prints a fix for each `FAIL`:
+
+- **Files:** `.theme/navi.json` exists, is valid JSON (a broken file hides *all* custom links) and holds the Dragons Den entry with an SVG-path icon. Also checked: `.theme/custom.css`, `dragons-den/dragonsnest.cfg`, the `printer.cfg` include, `[dragons_den]` in `moonraker.conf` (without it the link opens a 404), and the Klipper and Moonraker symlinks.
+- **What Mainsail sees through Moonraker** (`http://localhost:7125`, change with `-u` when running `scripts/check_deploy.py` directly): `navi.json` appears in the `config/.theme` listing and is served, the panel page answers, and the entry isn't switched off in the Navigation settings.
+
+The usual causes are that `install.sh` was never run on the printer (or ran with `-s`), `.theme/` sits outside the folder Moonraker serves as `config`, or Mainsail wasn't reloaded. Reload with Ctrl+Shift+R.
 
 ## Dragons Den panel
 
@@ -495,6 +511,7 @@ The tests mock Klipper's `printer`, `gcode`, `toolhead` (with step-counting step
 - `dragonsnest.cfg` persistence and settings saving
 - the panel's prompt mirroring
 - the Mainsail sidebar merge and `install.sh`
+- the deployment check (`install.sh -v`): every file and Moonraker step Mainsail needs for the sidebar entry, and the pages' JavaScript syntax (`node --check`, skipped without Node.js)
 - the Moonraker component
 
 ## License

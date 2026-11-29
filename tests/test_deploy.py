@@ -1,0 +1,178 @@
+"""Sidebar entry deployment: scripts/check_deploy.py, install.sh -v and the
+panel's JavaScript."""
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+
+import pytest
+
+from test_panel import ROOT, run_install
+
+spec = importlib.util.spec_from_file_location(
+    "check_deploy", os.path.join(ROOT, "scripts", "check_deploy.py"))
+check_deploy = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check_deploy)
+
+
+def statuses(rep):
+    return {name: status for status, name, _, _ in rep.items}
+
+
+def installed(tmp_path):
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "printer.cfg").write_text(
+        "[include dragons-den/dragonsnest.cfg]\n")
+    (config / "moonraker.conf").write_text("[server]\n\n[dragons_den]\n")
+    klipper = tmp_path / "klipper"
+    (klipper / "klippy" / "extras").mkdir(parents=True)
+    args = ["bash", os.path.join(ROOT, "install.sh"), "-n",
+            "-k", str(klipper), "-m", str(tmp_path / "no-moonraker"),
+            "-c", str(config)]
+    out = subprocess.run(args, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    return config, klipper, out
+
+
+def test_repo_navi_entry_is_what_mainsail_reads():
+    with open(os.path.join(ROOT, "mainsail", "navi.json")) as f:
+        navi = json.load(f)
+    entry, err = check_deploy.find_entry(navi)
+    assert err is None
+    # Mainsail's NaviPoint: title, href, target, icon (SVG path), position
+    assert set(entry) <= {'title', 'href', 'target', 'icon', 'position'}
+    assert entry['icon'].startswith('M')
+
+
+def test_files_check_after_install(tmp_path):
+    config, klipper, out = installed(tmp_path)
+    rep = check_deploy.Report()
+    check_deploy.check_files(rep, str(config), str(klipper))
+    assert not rep.failed, rep.text()
+    st = statuses(rep)
+    assert st['.theme/navi.json'] == 'ok'
+    assert st['.theme/custom.css'] == 'ok'
+    assert st['moonraker.conf [dragons_den]'] == 'ok'
+    assert st['klippy/extras/dd_tool.py'] == 'ok'
+    # install.sh runs the file check and points at -v
+    assert "Deployment check (files):" in out.stdout
+    assert "-v" in out.stdout
+
+
+@pytest.mark.parametrize("navi, problem", [
+    ("{not json", "invalid JSON"),
+    ('{"title": "x"}', "must be a JSON list"),
+    ('[{"title": "Other", "href": "/x"}]', "no entry with href"),
+    ('[{"title": "Dragons Den", "href": "/server/dragons_den/panel",'
+     ' "icon": "mdi-printer"}]', "SVG path"),
+])
+def test_files_check_finds_bad_navi(tmp_path, navi, problem):
+    config, klipper, _ = installed(tmp_path)
+    (config / ".theme" / "navi.json").write_text(navi)
+    rep = check_deploy.Report()
+    check_deploy.check_files(rep, str(config), str(klipper))
+    assert rep.failed and problem in rep.text()
+
+
+def test_files_check_missing_pieces(tmp_path):
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "moonraker.conf").write_text("[server]\n")
+    rep = check_deploy.Report()
+    check_deploy.check_files(rep, str(config), str(tmp_path / "klipper"))
+    st = statuses(rep)
+    assert st['.theme/navi.json'] == 'FAIL'
+    assert st['moonraker.conf [dragons_den]'] == 'FAIL'
+    assert st['klippy/extras/dragons_den.py'] == 'FAIL'
+    assert "run install.sh" in rep.text()
+
+
+def fake_moonraker(navi=None, listed=True, panel=True, nav_db=None,
+                   down=False):
+    navi = navi if navi is not None else json.load(
+        open(os.path.join(ROOT, "mainsail", "navi.json")))
+
+    def get(url):
+        if down:
+            return None, b"Connection refused"
+        path = url.split("7125", 1)[1]
+        if path == "/server/info":
+            return 200, b'{"result": {}}'
+        if path.startswith("/server/files/directory"):
+            files = [{"filename": "custom.css"}] + (
+                [{"filename": "navi.json"}] if listed else [])
+            return 200, json.dumps({"result": {"files": files}}).encode()
+        if path == "/server/files/config/.theme/navi.json":
+            return 200, json.dumps(navi).encode()
+        if path == "/server/dragons_den/panel":
+            return (200, b"<title>Dragons Den</title>") if panel else (
+                404, b"{}")
+        if path.startswith("/server/database/item"):
+            if nav_db is None:
+                return 404, b'{"error": {"code": 404}}'
+            return 200, json.dumps({"result": {"value": nav_db}}).encode()
+        return 404, b"{}"
+    return get
+
+
+def run_http(**kw):
+    rep = check_deploy.Report()
+    check_deploy.check_http(rep, "http://localhost:7125",
+                            get=fake_moonraker(**kw))
+    return rep
+
+
+def test_http_all_good():
+    rep = run_http(nav_db={"entries": [
+        {"type": "link", "title": "Dragons Den", "visible": True}]})
+    assert not rep.failed, rep.text()
+
+
+@pytest.mark.parametrize("kw, name, fix", [
+    ({'listed': False}, "Moonraker lists config/.theme/navi.json",
+     "folder Moonraker serves"),
+    ({'panel': False}, "panel page /server/dragons_den/panel",
+     "moonraker.conf"),
+    ({'nav_db': {"entries": [{"type": "link", "title": "Dragons Den",
+                              "position": 45, "visible": False}]}},
+     "Mainsail navigation settings", "Settings -> Navigation"),
+    ({'navi': []}, "navi.json served", "install.sh"),
+    ({'down': True}, "Moonraker", "check the URL"),
+])
+def test_http_failures_are_explained(kw, name, fix):
+    rep = run_http(**kw)
+    st = statuses(rep)
+    assert st[name] == 'FAIL', rep.text()
+    assert fix in rep.text()
+
+
+def test_install_verify_flag(tmp_path):
+    config, klipper, _ = installed(tmp_path)
+    args = ["bash", os.path.join(ROOT, "install.sh"), "-v",
+            "-k", str(klipper), "-m", str(tmp_path / "no-moonraker"),
+            "-c", str(config)]
+    out = subprocess.run(args, capture_output=True, text=True)
+    # No Moonraker here: the HTTP part fails and says so
+    assert out.returncode == 1
+    assert "[ok  ] .theme/navi.json" in out.stdout
+    assert "[FAIL] Moonraker" in out.stdout
+
+
+def page_scripts(name):
+    html = open(os.path.join(ROOT, "moonraker", name)).read()
+    return re.findall(r"<script>(.*?)</script>", html, re.S)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("name", ["dragons_den_panel.html",
+                                  "dragons_den_camera.html"])
+def test_page_javascript_syntax(tmp_path, name):
+    for i, script in enumerate(page_scripts(name)):
+        path = tmp_path / ("%s.%d.js" % (name, i))
+        path.write_text(script)
+        out = subprocess.run(["node", "--check", str(path)],
+                             capture_output=True, text=True)
+        assert out.returncode == 0, out.stderr

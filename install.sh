@@ -10,10 +10,11 @@
 # and restarts the services.
 #
 # Usage: ./install.sh [-k klipper_dir] [-m moonraker_dir] [-c config_dir]
-#                     [-n] [-s] [-u]
+#                     [-n] [-s] [-u] [-v]
 #   -n  do not restart services
 #   -s  skip the Mainsail sidebar entry
 #   -u  uninstall (remove symlinks and sidebar entry; dragons-den/ is kept)
+#   -v  only check the deployment (why the sidebar entry is missing)
 set -euo pipefail
 
 SRCDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,13 +24,14 @@ CONFIG_PATH="${CONFIG_PATH:-$HOME/printer_data/config}"
 RESTART=1
 UNINSTALL=0
 THEME=1
+VERIFY=0
 
 usage() {
-    sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
 }
 
-while getopts "k:m:c:nsuh" opt; do
+while getopts "k:m:c:nsuvh" opt; do
     case "$opt" in
         k) KLIPPER_PATH="$OPTARG" ;;
         m) MOONRAKER_PATH="$OPTARG" ;;
@@ -37,6 +39,7 @@ while getopts "k:m:c:nsuh" opt; do
         n) RESTART=0 ;;
         s) THEME=0 ;;
         u) UNINSTALL=1 ;;
+        v) VERIFY=1 ;;
         *) usage ;;
     esac
 done
@@ -44,6 +47,16 @@ done
 if [ "$(id -u)" -eq 0 ]; then
     echo "Do not run this script as root." >&2
     exit 1
+fi
+
+check_deploy() {
+    python3 "$SRCDIR/scripts/check_deploy.py" -c "$CONFIG_PATH" \
+        -k "$KLIPPER_PATH" -m "$MOONRAKER_PATH" "$@"
+}
+
+if [ "$VERIFY" -eq 1 ]; then
+    check_deploy
+    exit $?
 fi
 
 KLIPPER_LINK="$KLIPPER_PATH/klippy/extras/dragons_den.py"
@@ -157,6 +170,12 @@ fi
 theme install
 
 restart_services
+echo
+echo "Deployment check (files):"
+check_deploy --offline || true
+echo "After the restart, run '$0 -v' to check what Mainsail sees through Moonraker."
+echo
+
 if [ -f "$CONFIG_PATH/printer.cfg" ] && grep -qF "$NEST_INCLUDE" "$CONFIG_PATH/printer.cfg"; then
     echo "Dragons Den installed."
 else
