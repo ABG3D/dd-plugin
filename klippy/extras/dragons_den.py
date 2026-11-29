@@ -197,7 +197,7 @@ class NestStore:
         user, body = self._split(lines)
         header = "[%s]" % (section,)
         start = next((i for i, l in enumerate(user)
-                      if l.strip().lower() == header), None)
+                      if l.strip().lower() == header.lower()), None)
         if start is None:
             while user and not user[-1].strip():
                 user.pop()
@@ -281,7 +281,18 @@ class DragonsDen:
         self.jog_speed = config.getfloat('jog_speed', 50., above=0.)
         self.lock_speed = config.getfloat('lock_speed', 20., above=0.)
         self.z_hop = config.getfloat('z_hop', 5., minval=0.)
-        self.extruder_name = config.get('extruder', 'extruder')
+        # One extruder stays on the toolhead for every hotend. "extruder"
+        # is the pre-0.0.2 name of the option and still accepted.
+        self.extruder_name = config.get(
+            'shared_extruder', config.get('extruder', 'extruder')).strip()
+        self.wait_for_temp = config.getboolean('wait_for_temp', True)
+        self.temp_tolerance = config.getfloat('temp_tolerance', 2., minval=0.)
+        self.redirect_temp_commands = config.getboolean(
+            'redirect_temp_commands', True)
+        self.pheaters = self.printer.load_object(config, 'heaters')
+        self.tools = {}             # tool -> ToolParams, filled at connect
+        self._base_tuning = {}      # extruder PA / retraction defaults
+        self._orig_temp_cmds = {}
         register_t = config.getboolean('register_t_commands', True)
         # sexball
         self.ball_od = config.getfloat('ball_od', 0., minval=0.)
@@ -395,6 +406,8 @@ class DragonsDen:
              "Measure a tool's Z offset with a manual paper test"),
             ('DD_SET_CONFIG', self.cmd_DD_SET_CONFIG,
              "Write [dragons_den] settings to dragonsnest.cfg"),
+            ('DD_SET_TOOL_PARAMS', self.cmd_DD_SET_TOOL_PARAMS,
+             "Set a hotend's heater, pressure advance or retraction"),
         ]
         for name, func, desc in cmds:
             self.gcode.register_command(name, func, desc=desc)
@@ -406,9 +419,62 @@ class DragonsDen:
 
     def _handle_connect(self):
         self.toolhead = self.printer.lookup_object('toolhead')
+        extruder = self.printer.lookup_object(self.extruder_name, None)
+        if extruder is None or not hasattr(extruder, 'get_heater'):
+            raise self.printer.config_error(
+                "dragons_den: shared_extruder '%s' is not an extruder"
+                % (self.extruder_name,))
+        heaters = set(self.pheaters.get_all_heaters())
+        for tool in range(MAX_TOOLS):
+            params = self.printer.lookup_object(
+                "dragons_den T%d" % (tool,), None)
+            if params is not None and tool >= self.tool_count:
+                raise self.printer.config_error(
+                    "[dragons_den T%d] is beyond tool_count %d"
+                    % (tool, self.tool_count))
+            if tool >= self.tool_count:
+                continue
+            if params is None:
+                params = ToolParams(tool)
+            if params.heater is None:
+                # Default: hotend_t<n> when such a heater exists, else the
+                # shared extruder's own heater (wired through the toolhead)
+                own = "hotend_t%d" % (tool,)
+                params.heater = (own if tool > 0 and own in heaters
+                                 else self.extruder_name)
+            elif params.heater not in heaters:
+                raise self.printer.config_error(
+                    "[dragons_den T%d] heater '%s' not found (known: %s)"
+                    % (tool, params.heater, ", ".join(sorted(heaters))))
+            self.tools[tool] = params
+        if self.redirect_temp_commands and any(
+                p.heater != self.extruder_name for p in self.tools.values()):
+            for name in ('M104', 'M109'):
+                self._orig_temp_cmds[name] = self.gcode.register_command(
+                    name, None)
+                self.gcode.register_command(
+                    name, self._make_temp_cmd(name, name == 'M109'))
+            if getattr(extruder.get_heater(), 'min_extrude_temp', 0.) > 0.:
+                logging.warning(
+                    "dragons_den: some hotends use their own heater; the"
+                    " shared extruder's min_extrude_temp still checks the"
+                    " '%s' heater. Set min_extrude_temp: 0 on [%s].",
+                    self.extruder_name, self.extruder_name)
 
     def _handle_ready(self):
         self._ready = True
+        eventtime = self.reactor.monotonic()
+        ext = self.printer.lookup_object(self.extruder_name).get_status(
+            eventtime)
+        self._base_tuning = {
+            'pressure_advance': ext.get('pressure_advance', 0.),
+            'smooth_time': ext.get('smooth_time', 0.04)}
+        fw = self.printer.lookup_object('firmware_retraction', None)
+        if fw is not None:
+            st = fw.get_status(eventtime)
+            for key in RETRACT_KEYS:
+                if key in st:
+                    self._base_tuning[key] = st[key]
         if self.toolhead_present is not None:
             # Give the MCU a moment to report the initial pin states
             self.reactor.register_callback(self._sensor_event,
@@ -523,6 +589,8 @@ class DragonsDen:
             self.gcode.run_script(
                 "SET_GCODE_OFFSET X_ADJUST=%.6f Y_ADJUST=%.6f Z_ADJUST=%.6f"
                 " MOVE=0" % tuple(delta))
+        if tool >= 0:
+            self._apply_tool_tuning(tool, run=self.gcode.run_script)
         self._respond(message)
 
     def _handle_detach(self, tool):
@@ -650,6 +718,9 @@ class DragonsDen:
             'pending_settings': dict(self.pending_settings),
             'settings': self._settings_status(),
             'nest_file': self.nest.path,
+            'shared_extruder': self.extruder_name,
+            'tools': {"T%d" % t: self._tool_params(t).status()
+                      for t in range(self.tool_count)},
         }
 
     ##################################################################
@@ -808,6 +879,7 @@ class DragonsDen:
         extruder = self.printer.lookup_object(self.extruder_name, None)
         if extruder is None:
             raise self._error("extruder '%s' not found" % (self.extruder_name,))
+        self._ensure_shared_extruder()
         if extruder.get_heater().can_extrude:
             e = self.toolhead.get_position()[3]
             self.toolhead.manual_move([None, None, None, e + dist],
@@ -821,6 +893,160 @@ class DragonsDen:
                 "extruder is below min_extrude_temp and FORCE_MOVE failed"
                 " (%s). Heat the hotend or set enable_force_move: True in"
                 " [force_move]." % (e,))
+
+    ##################################################################
+    # Shared extruder, per-hotend heaters and tuning
+    ##################################################################
+
+    def _ensure_shared_extruder(self, run=None):
+        """Every hotend feeds from the one toolhead extruder: never switch
+        to another motion queue, and switch back if something else did."""
+        get = getattr(self.toolhead, 'get_extruder', None)
+        if get is None:
+            return
+        cur = get()
+        name = cur.get_name() if hasattr(cur, 'get_name') else None
+        if name != self.extruder_name:
+            (run or self._run)("ACTIVATE_EXTRUDER EXTRUDER=%s"
+                               % (self.extruder_name,))
+
+    def _tool_params(self, tool):
+        if tool is None or tool < 0:
+            return None
+        return self.tools.get(tool) or ToolParams(tool, self.extruder_name)
+
+    def _heater_name(self, tool):
+        params = self._tool_params(tool)
+        return None if params is None else params.heater
+
+    def _heater_target(self, name):
+        heater = self.pheaters.lookup_heater(name)
+        return heater.get_status(self.reactor.monotonic()).get('target', 0.)
+
+    def _set_heater(self, name, temp, wait=False):
+        heater = self.pheaters.lookup_heater(name)
+        self.pheaters.set_temperature(heater, temp, False)
+        if wait and temp > 0. and self.wait_for_temp:
+            # TEMPERATURE_WAIT-style: done once within temp_tolerance
+            self._run('TEMPERATURE_WAIT SENSOR="%s" MINIMUM=%.1f'
+                      % (self._sensor_name(name),
+                         max(0., temp - self.temp_tolerance)))
+
+    def _sensor_name(self, heater):
+        if heater == self.extruder_name or self.printer.lookup_object(
+                heater, None) is not None:
+            return heater
+        return "heater_generic %s" % (heater,)
+
+    def _apply_tool_tuning(self, tool, run=None):
+        """Pressure advance and retraction of the hotend on the toolhead,
+        always applied to the shared extruder."""
+        params = self._tool_params(tool)
+        if params is None:
+            return
+        run = run or self._run
+        self._ensure_shared_extruder(run)
+        base = self._base_tuning
+        pa = params.pressure_advance
+        st = params.smooth_time
+        if pa is None:
+            pa = base.get('pressure_advance')
+        if st is None:
+            st = base.get('smooth_time')
+        if pa is not None:
+            run("SET_PRESSURE_ADVANCE EXTRUDER=%s ADVANCE=%.6f"
+                " SMOOTH_TIME=%.6f" % (self.extruder_name, pa, st or 0.))
+        if self.printer.lookup_object('firmware_retraction', None) is None:
+            return
+        args = []
+        for key in RETRACT_KEYS:
+            value = getattr(params, key)
+            if value is None:
+                value = base.get(key)
+            if value is not None:
+                args.append("%s=%.4f" % (key.upper(), value))
+        if args:
+            run("SET_RETRACTION " + " ".join(args))
+
+    def _make_temp_cmd(self, name, wait):
+        orig = self._orig_temp_cmds[name]
+
+        def cmd(gcmd):
+            tool = gcmd.get_int('T', None)
+            if tool is None:
+                tool = self.state.active_tool
+            heater = self._heater_name(tool) if 0 <= tool < self.tool_count \
+                else None
+            if heater is None or heater == self.extruder_name:
+                orig(gcmd)
+                return
+            temp = gcmd.get_float('S', 0.)
+            self.pheaters.set_temperature(
+                self.pheaters.lookup_heater(heater), temp, wait)
+        return cmd
+
+    def _heater_handoff_start(self, current, target):
+        """Carry the print temperature from the outgoing hotend to the
+        incoming one when they have different heaters. Heats the target
+        while it is still docked. Returns the temperature to wait for."""
+        old_h = self._heater_name(current)
+        new_h = self._heater_name(target)
+        if old_h is None or new_h is None or old_h == new_h:
+            return None
+        temp = self._heater_target(old_h)
+        if temp > 0.:
+            self._set_heater(new_h, temp)
+            return temp
+        return None
+
+    def _heater_handoff_docked(self, current, target):
+        old_h = self._heater_name(current)
+        if old_h is None or old_h == self._heater_name(target):
+            return
+        self._set_heater(old_h, self._tool_params(current).standby_temp)
+
+    def cmd_DD_SET_TOOL_PARAMS(self, gcmd):
+        """Change a hotend's heater, pressure advance, retraction or
+        standby temperature. Applied at once (if it is on the toolhead) and
+        saved to its [dragons_den T<n>] section in dragonsnest.cfg."""
+        tool = gcmd.get_int('TOOL', minval=0)
+        self._check_tool(tool)
+        params = self.tools.setdefault(tool,
+                                       ToolParams(tool, self.extruder_name))
+        text = {}
+        heater = gcmd.get('HEATER', None)
+        if heater is not None:
+            heater = heater.strip()
+            if heater not in self.pheaters.get_all_heaters():
+                raise gcmd.error("Dragons Den: unknown heater '%s'"
+                                 % (heater,))
+            params.heater = heater
+            text['heater'] = heater
+        for key, opt in TOOL_FLOATS:
+            raw = gcmd.get(key.upper(), None)
+            if raw is None:
+                continue
+            if raw.strip().lower() in ('', 'none'):
+                setattr(params, opt, None if opt != 'standby_temp' else 0.)
+                text[opt] = None
+                continue
+            try:
+                value = float(raw)
+            except ValueError:
+                raise gcmd.error("Dragons Den: %s must be a number" % (key,))
+            if value < 0.:
+                raise gcmd.error("Dragons Den: %s must be >= 0" % (key,))
+            setattr(params, opt, value)
+            text[opt] = _format_setting(value)
+        if not text:
+            raise gcmd.error("Dragons Den: no tool parameters given")
+        if tool == self.state.active_tool:
+            self._apply_tool_tuning(tool)
+        try:
+            self.nest.update_settings("dragons_den T%d" % (tool,), text)
+        except (IOError, OSError) as e:
+            raise self._error("unable to write %s: %s" % (self.nest.path, e))
+        self._respond("T%d %s" % (tool, params.describe()))
 
     ##################################################################
     # Dock / undock kinematics
@@ -890,7 +1116,9 @@ class DragonsDen:
                 self._respond("warning: T%d has no calibrated offset"
                               % (target,))
         th = self.toolhead
+        self._ensure_shared_extruder()
         self._run("SAVE_GCODE_STATE NAME=%s" % (TOOLCHANGE_STATE,))
+        wait_temp = self._heater_handoff_start(current, target)
         th.wait_moves()
         start = th.get_position()
         safe_z = min(start[2] + self.z_hop, self._max_z())
@@ -903,6 +1131,7 @@ class DragonsDen:
                 self._verify_docked(current)
                 self.state.active_tool = -1
                 self._save()
+                self._heater_handoff_docked(current, target)
             if target >= 0:
                 self._pickup_tool(target, self.dock_speed, self.travel_speed,
                                   return_z=safe_z)
@@ -921,6 +1150,11 @@ class DragonsDen:
                   " MOVE=%d MOVE_SPEED=%.3f"
                   % (delta[0], delta[1], delta[2], 1 if target >= 0 else 0,
                      self.z_speed))
+        if target >= 0:
+            self._apply_tool_tuning(target)
+            if wait_temp is not None:
+                self._set_heater(self._heater_name(target), wait_temp,
+                                 wait=True)
         self._respond("T%d active" % (target,) if target >= 0
                       else "parked, no tool attached")
 
@@ -1063,6 +1297,8 @@ class DragonsDen:
         self.state.active_tool = tool
         self.detached = False
         self._save()
+        if tool >= 0:
+            self._apply_tool_tuning(tool)
         self._respond("active tool set to %s"
                       % ("T%d" % tool if tool >= 0 else "none",))
 
@@ -1077,8 +1313,8 @@ class DragonsDen:
                                          _xyz(self.state.offsets[tool])))
 
     def cmd_DD_STATUS(self, gcmd):
-        lines = ["Dragons Den v%s: %s, probe %s, active %s" % (
-            VERSION, self.kinematics_type, self.probe_type,
+        lines = ["Dragons Den v%s: %s, probe %s, extruder %s, active %s" % (
+            VERSION, self.kinematics_type, self.probe_type, self.extruder_name,
             "T%d" % self.state.active_tool if self.state.active_tool >= 0
             else "none")]
         for tool in range(self.tool_count):
@@ -1089,7 +1325,8 @@ class DragonsDen:
             off_s = "reference" if tool == 0 else (
                 _xyz(self.state.offsets[tool]) if tool in self.state.offsets
                 else "not calibrated")
-            lines.append("T%d dock: %s | offset: %s" % (tool, dock_s, off_s))
+            lines.append("T%d dock: %s | offset: %s | %s" % (
+                tool, dock_s, off_s, self._tool_params(tool).describe()))
         if self.toolhead_present is not None or self.dock_present:
             def pin(v):
                 return "n/a" if v is None else ("seated" if v else "empty")
@@ -1769,5 +2006,78 @@ def _format_setting(value):
     return str(value)
 
 
+RETRACT_KEYS = ('retract_length', 'retract_speed', 'unretract_extra_length',
+                'unretract_speed')
+# DD_SET_TOOL_PARAMS parameter -> ToolParams attribute / config option
+TOOL_FLOATS = (('pressure_advance', 'pressure_advance'),
+               ('smooth_time', 'smooth_time'),
+               ('retract_length', 'retract_length'),
+               ('retract_speed', 'retract_speed'),
+               ('unretract_extra_length', 'unretract_extra_length'),
+               ('unretract_speed', 'unretract_speed'),
+               ('standby_temp', 'standby_temp'))
+
+
+class ToolParams:
+    """Per-hotend settings from an optional [dragons_den T<n>] section.
+
+    The extruder is shared, so these are what changes with the hotend: its
+    heater, its pressure advance and its retraction. None means "use the
+    shared extruder's configured value"."""
+    def __init__(self, tool, heater=None):
+        self.tool = tool
+        self.heater = heater
+        self.pressure_advance = None
+        self.smooth_time = None
+        self.retract_length = None
+        self.retract_speed = None
+        self.unretract_extra_length = None
+        self.unretract_speed = None
+        self.standby_temp = 0.
+
+    @classmethod
+    def from_config(cls, config):
+        parts = config.get_name().split()
+        if len(parts) != 2 or not re.match(r"^[Tt]\d+$", parts[1]):
+            raise config.error("Section must be named [dragons_den T<n>]")
+        tool = int(parts[1][1:])
+        if tool >= MAX_TOOLS:
+            raise config.error("[%s]: tool must be below %d"
+                               % (config.get_name(), MAX_TOOLS))
+        self = cls(tool)
+        heater = config.get('heater', None)
+        self.heater = heater.strip() if heater else None
+        self.pressure_advance = config.getfloat('pressure_advance', None,
+                                                minval=0.)
+        self.smooth_time = config.getfloat('smooth_time', None, minval=0.)
+        for key in RETRACT_KEYS:
+            setattr(self, key, config.getfloat(key, None, minval=0.))
+        self.standby_temp = config.getfloat('standby_temp', 0., minval=0.)
+        return self
+
+    def status(self):
+        out = {'heater': self.heater, 'standby_temp': self.standby_temp,
+               'pressure_advance': self.pressure_advance,
+               'smooth_time': self.smooth_time}
+        for key in RETRACT_KEYS:
+            out[key] = getattr(self, key)
+        return out
+
+    def describe(self):
+        bits = ["heater %s" % (self.heater,)]
+        if self.pressure_advance is not None:
+            bits.append("PA %s" % (_num(self.pressure_advance),))
+        if self.retract_length is not None:
+            bits.append("retract %s" % (_num(self.retract_length),))
+        if self.standby_temp:
+            bits.append("standby %s" % (_num(self.standby_temp),))
+        return ", ".join(bits)
+
+
 def load_config(config):
     return DragonsDen(config)
+
+
+def load_config_prefix(config):
+    """[dragons_den T<n>] per-hotend sections"""
+    return ToolParams.from_config(config)

@@ -378,16 +378,18 @@ def test_tool_change_fixed_gantry(tmp_path):
         (120., 80., 25., 0.),                       # pull back +Y
         (101., 99.5, 25., 0.),                      # return + offset delta
     ]
-    assert g.scripts[-2] == ("RESTORE_GCODE_STATE"
+    assert g.scripts[-3] == ("RESTORE_GCODE_STATE"
                              " NAME=_dragons_den_toolchange MOVE=0")
-    assert g.scripts[-1] == ("SET_GCODE_OFFSET X_ADJUST=1.000000"
+    assert g.scripts[-2] == ("SET_GCODE_OFFSET X_ADJUST=1.000000"
                              " Y_ADJUST=-0.500000 Z_ADJUST=0.200000 MOVE=1"
                              " MOVE_SPEED=15.000")
+    assert g.scripts[-1].startswith(
+        "SET_PRESSURE_ADVANCE EXTRUDER=extruder")
     assert den.state.active_tool == 1
     assert reload_state(tmp_path).active_tool == 1
     # T1 -> T2 applies the offset difference
     g.run("T2")
-    assert g.scripts[-1].startswith(
+    assert g.scripts[-2].startswith(
         "SET_GCODE_OFFSET X_ADJUST=-1.300000 Y_ADJUST=0.900000"
         " Z_ADJUST=-0.300000")
     assert den.state.active_tool == 2
@@ -1003,3 +1005,248 @@ def test_set_config_rejects_bad_sensor_values(tmp_path, params):
     printer, _ = make(tmp_path)
     with pytest.raises(CommandError):
         printer.gcode.run("DD_SET_CONFIG " + params)
+
+
+######################################################################
+# Shared extruder: one extruder, per-hotend heaters / offsets / tuning
+######################################################################
+
+def make_shared(tmp_path, tool_count=3, tools=None, setup=None, **options):
+    """make() with [dragons_den T<n>] sections. setup(printer) runs before
+    klippy:connect, to add heaters or other printer objects."""
+    opts = dict(BASE_OPTIONS, tool_count=tool_count)
+    opts.update(options)
+    printer = FakePrinter(str(tmp_path / "printer.cfg"))
+    if setup:
+        setup(printer)
+    for tool, values in (tools or {}).items():
+        name = "dragons_den T%d" % (tool,)
+        printer.add_object(name, dragons_den.load_config_prefix(
+            FakeConfig(printer, values, name=name)))
+    den = dragons_den.load_config(FakeConfig(printer, opts))
+    printer.send_event("klippy:connect")
+    printer.send_event("klippy:ready")
+    setup_tools(printer, den)
+    return printer, den
+
+
+def hotend_heaters(printer):
+    for t in (1, 2):
+        printer.add_heater_generic("hotend_t%d" % (t,))
+
+
+def test_all_tools_use_the_shared_extruder(tmp_path):
+    printer, den = make_shared(tmp_path, setup=hotend_heaters)
+    printer.add_extruder('extruder1')       # present, but never used
+    g = printer.gcode
+    g.scripts.clear()
+    for tool in (1, 2, 0, 2):
+        g.run("T%d" % (tool,))
+        assert printer.toolhead.active_extruder == 'extruder'
+    scripts = " ".join(g.scripts)
+    assert "extruder1" not in scripts
+    assert "ACTIVATE_EXTRUDER" not in scripts
+    # Every lock move is an E move of the one toolhead extruder
+    es = [m[0][3] for m in printer.toolhead.moves]
+    assert set(es) <= {0., -3.}
+    pa = [s for s in g.scripts if s.startswith("SET_PRESSURE_ADVANCE")]
+    assert len(pa) == 4
+    assert all("EXTRUDER=extruder " in s for s in pa)
+
+
+def test_shared_extruder_reactivated_and_configurable(tmp_path):
+    def setup(printer):
+        printer.add_extruder('toolhead_extruder')
+    printer, den = make_shared(tmp_path, tool_count=2, setup=setup,
+                               shared_extruder='toolhead_extruder')
+    printer.toolhead.active_extruder = 'extruder'   # someone switched away
+    printer.activations.clear()
+    printer.objects['toolhead_extruder'].heater.can_extrude = False
+    printer.gcode.run("T1")
+    assert printer.activations == ['toolhead_extruder']
+    assert printer.force_moves == [('toolhead_extruder', -3.),
+                                   ('toolhead_extruder', 3.)]
+    assert den.get_status()['shared_extruder'] == 'toolhead_extruder'
+
+
+def test_legacy_extruder_option_still_works(tmp_path):
+    def setup(printer):
+        printer.add_extruder('extruder_a')
+    _, den = make_shared(tmp_path, tool_count=2, setup=setup,
+                         extruder='extruder_a')
+    assert den.extruder_name == 'extruder_a'
+
+
+def test_missing_shared_extruder_rejected(tmp_path):
+    with pytest.raises(ConfigError, match="shared_extruder"):
+        make_shared(tmp_path, shared_extruder='extruder9')
+
+
+def test_heater_mapping_defaults(tmp_path):
+    def setup(printer):
+        printer.add_heater_generic("hotend_t1")
+    _, den = make_shared(tmp_path, setup=setup)
+    tools = den.get_status()['tools']
+    assert tools['T0']['heater'] == 'extruder'      # T0: extruder heater
+    assert tools['T1']['heater'] == 'hotend_t1'     # own heater_generic
+    assert tools['T2']['heater'] == 'extruder'      # none: shared heater
+
+
+def test_explicit_heater_and_unknown_heater(tmp_path):
+    def setup(printer):
+        printer.add_heater_generic("nozzle_b")
+    _, den = make_shared(tmp_path, setup=setup,
+                         tools={1: {'heater': 'nozzle_b'}})
+    assert den.tools[1].heater == 'nozzle_b'
+    with pytest.raises(ConfigError, match="heater 'nope' not found"):
+        make_shared(tmp_path, tools={1: {'heater': 'nope'}})
+
+
+def test_tool_section_beyond_tool_count_rejected(tmp_path):
+    with pytest.raises(ConfigError, match="beyond tool_count"):
+        make_shared(tmp_path, tool_count=2,
+                    tools={2: {'pressure_advance': 0.03}})
+
+
+def test_heater_handoff_between_hotends(tmp_path):
+    printer, den = make_shared(tmp_path, setup=hotend_heaters,
+                               tools={0: {'standby_temp': 150}})
+    heaters = printer.heaters
+    heaters.lookup_heater('extruder').target = 240.
+    heaters.calls.clear()
+    printer.gcode.run("T1")
+    # T1 heats while docked, T0 drops to standby once docked, then wait
+    assert heaters.calls[:2] == [('hotend_t1', 240., False),
+                                 ('extruder', 150., False)]
+    assert printer.temp_waits == [('heater_generic hotend_t1', 238.)]
+    # T1 -> T2: no standby set, so the docked T1 is turned off
+    heaters.calls.clear()
+    printer.gcode.run("T2")
+    assert heaters.calls[:2] == [('hotend_t2', 240., False),
+                                 ('hotend_t1', 0., False)]
+    assert printer.temp_waits[-1] == ('heater_generic hotend_t2', 238.)
+
+
+def test_shared_heater_has_no_handoff(tmp_path):
+    printer, den = make_shared(tmp_path)        # every tool on 'extruder'
+    printer.heaters.lookup_heater('extruder').target = 230.
+    printer.gcode.run("T1")
+    assert printer.heaters.calls == []
+    assert printer.temp_waits == []
+
+
+def test_cold_handoff_does_not_heat(tmp_path):
+    printer, den = make_shared(tmp_path, setup=hotend_heaters)
+    printer.gcode.run("T1")
+    assert ('hotend_t1', 0., False) not in printer.heaters.calls
+    assert printer.temp_waits == []
+
+
+def test_wait_for_temp_off(tmp_path):
+    printer, den = make_shared(tmp_path, setup=hotend_heaters,
+                               wait_for_temp='False')
+    printer.heaters.lookup_heater('extruder').target = 240.
+    printer.gcode.run("T1")
+    assert printer.temp_waits == []
+    assert printer.heaters.lookup_heater('hotend_t1').target == 240.
+
+
+def test_per_tool_pressure_advance(tmp_path):
+    printer, den = make_shared(tmp_path, tools={
+        1: {'pressure_advance': 0.045, 'smooth_time': 0.03}})
+    ext = printer.extruder
+    printer.gcode.run("T1")
+    assert (ext.pressure_advance, ext.smooth_time) == (0.045, 0.03)
+    printer.gcode.run("T2")         # no own value: extruder's config value
+    assert (ext.pressure_advance, ext.smooth_time) == (0.025, 0.04)
+
+
+def test_per_tool_retraction(tmp_path):
+    def setup(printer):
+        printer.add_firmware_retraction()
+    printer, den = make_shared(tmp_path, setup=setup, tools={
+        1: {'retract_length': 1.5, 'retract_speed': 40}})
+    fw = printer.objects['firmware_retraction']
+    printer.gcode.run("T1")
+    assert fw.values['retract_length'] == 1.5
+    assert fw.values['retract_speed'] == 40.
+    printer.gcode.run("T0")
+    assert fw.values['retract_length'] == 0.8
+    assert fw.values['retract_speed'] == 35.
+
+
+def test_retraction_skipped_without_firmware_retraction(tmp_path):
+    printer, den = make_shared(tmp_path, tools={1: {'retract_length': 1.5}})
+    printer.gcode.run("T1")
+    assert not any(s.startswith("SET_RETRACTION")
+                   for s in printer.gcode.scripts)
+
+
+def test_offsets_applied_per_hotend_all_tools(tmp_path):
+    printer, den = make_shared(tmp_path, setup=hotend_heaters)
+    g = printer.gcode
+    applied = [0., 0., 0.]
+    for tool in (1, 2, 0):
+        g.offset_cmds.clear()
+        g.run("T%d" % (tool,))
+        cmd = g.offset_cmds[-1]
+        applied = [a + float(cmd[k]) for a, k in
+                   zip(applied, ('X_ADJUST', 'Y_ADJUST', 'Z_ADJUST'))]
+        assert applied == approx3(den.state.offset(tool))
+
+
+def test_temp_commands_follow_active_hotend(tmp_path):
+    printer, den = make_shared(tmp_path, setup=hotend_heaters)
+    g, heaters = printer.gcode, printer.heaters
+    g.run("DD_SET_ACTIVE_TOOL TOOL=1")
+    heaters.calls.clear()
+    g.run("M104 S215")
+    g.run("M109 S220")
+    g.run("M104 T2 S200")
+    g.run("M104 T0 S190")       # T0 uses the extruder heater: Klipper's M104
+    assert heaters.calls == [('hotend_t1', 215., False),
+                             ('hotend_t1', 220., True),
+                             ('hotend_t2', 200., False),
+                             ('extruder', 190., False)]
+
+
+def test_temp_commands_untouched_with_shared_heater(tmp_path):
+    printer, den = make_shared(tmp_path)
+    assert den._orig_temp_cmds == {}
+
+
+def test_hand_attached_tool_gets_its_tuning(tmp_path):
+    printer, den, buttons = make_sensored(tmp_path)
+    den.tools[1].pressure_advance = 0.06
+    seat(buttons, toolhead=True, docks={0: True, 1: False, 2: True})
+    assert den.state.active_tool == 1
+    assert printer.extruder.pressure_advance == 0.06
+
+
+def test_set_tool_params_saves_and_applies(tmp_path):
+    printer, den = make_shared(tmp_path, setup=hotend_heaters)
+    g = printer.gcode
+    g.run("DD_SET_ACTIVE_TOOL TOOL=1")
+    g.run("DD_SET_TOOL_PARAMS TOOL=1 PRESSURE_ADVANCE=0.05 STANDBY_TEMP=160"
+          " HEATER=hotend_t2")
+    assert printer.extruder.pressure_advance == 0.05
+    assert den.tools[1].heater == 'hotend_t2'
+    text = (tmp_path / "dragonsnest.cfg").read_text()
+    section = text.split("[dragons_den T1]", 1)[1]
+    assert "pressure_advance: 0.05" in section
+    assert "standby_temp: 160" in section
+    assert "heater: hotend_t2" in section
+    g.run("DD_SET_TOOL_PARAMS TOOL=1 PRESSURE_ADVANCE=none")
+    assert den.tools[1].pressure_advance is None
+    assert "#pressure_advance:" in (tmp_path / "dragonsnest.cfg").read_text()
+    with pytest.raises(CommandError, match="unknown heater"):
+        g.run("DD_SET_TOOL_PARAMS TOOL=1 HEATER=bogus")
+    with pytest.raises(CommandError, match="no tool parameters"):
+        g.run("DD_SET_TOOL_PARAMS TOOL=1")
+
+
+def test_bad_tool_section_name(tmp_path):
+    printer = FakePrinter(str(tmp_path / "printer.cfg"))
+    with pytest.raises(ConfigError):
+        dragons_den.load_config_prefix(
+            FakeConfig(printer, {}, name="dragons_den hotend"))

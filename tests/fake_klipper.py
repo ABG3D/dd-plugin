@@ -7,6 +7,7 @@ and each stepper counts MCU steps. Moving by hand with motors off changes only
 `phys`; commanded moves change all three; homing drives `phys` to the
 endstop, counts the travelled steps and resets `cmd_pos`.
 """
+import re
 import shlex
 import types
 
@@ -194,6 +195,9 @@ class FakeGCode:
         self.offset_cmds = []
 
     def register_command(self, name, func, desc=None):
+        if func is None:
+            # Klipper: unregister and hand back the old handler
+            return self.handlers.pop(name, None)
         if name in self.handlers:
             raise ConfigError("gcode command %s already registered" % name)
         self.handlers[name] = func
@@ -223,6 +227,8 @@ class FakeGCode:
             if '=' in p:
                 k, v = p.split('=', 1)
                 params[k.upper()] = v
+            elif re.match(r"^[A-Z]\d+$", cmd) and len(p) > 1:
+                params[p[0].upper()] = p[1:]    # traditional: M104 S200
             else:
                 params[p.upper()] = ''
         handler = self.handlers.get(cmd)
@@ -359,18 +365,72 @@ class FakeToolhead:
     def xy_moves(self):
         return [m[0] for m in self.moves]
 
+    def get_extruder(self):
+        return self.printer.lookup_object(self.active_extruder)
+
+    active_extruder = 'extruder'
+
 
 class FakeHeater:
-    def __init__(self):
+    def __init__(self, name='extruder'):
+        self.name = name
         self.can_extrude = True
+        self.min_extrude_temp = 170.
+        self.target = 0.
+
+    def get_status(self, eventtime):
+        return {'target': self.target, 'temperature': self.target}
+
+
+class FakeHeaters:
+    """Stands in for klippy/extras/heaters.py PrinterHeaters."""
+    def __init__(self):
+        self.heaters = {}
+        self.calls = []     # (heater name, temp, wait)
+
+    def add(self, heater):
+        self.heaters[heater.name] = heater
+        return heater
+
+    def get_all_heaters(self):
+        return list(self.heaters)
+
+    def lookup_heater(self, name):
+        if name not in self.heaters:
+            raise ConfigError("Unknown heater '%s'" % name)
+        return self.heaters[name]
+
+    def set_temperature(self, heater, temp, wait=False):
+        heater.target = temp
+        self.calls.append((heater.name, temp, wait))
 
 
 class FakeExtruder:
-    def __init__(self):
-        self.heater = FakeHeater()
+    def __init__(self, name='extruder'):
+        self.name = name
+        self.heater = FakeHeater(name)
+        self.pressure_advance = 0.025
+        self.smooth_time = 0.04
+
+    def get_name(self):
+        return self.name
 
     def get_heater(self):
         return self.heater
+
+    def get_status(self, eventtime):
+        return {'pressure_advance': self.pressure_advance,
+                'smooth_time': self.smooth_time,
+                'target': self.heater.target}
+
+
+class FakeFirmwareRetraction:
+    def __init__(self):
+        self.values = {'retract_length': 0.8, 'retract_speed': 35.,
+                       'unretract_extra_length': 0., 'unretract_speed': 30.}
+
+    def get_status(self, eventtime):
+        return dict(self.values)
 
 
 class FakeProbe:
@@ -406,6 +466,7 @@ class FakeManualProbe:
 
 class FakePrinter:
     command_error = CommandError
+    config_error = ConfigError
 
     def __init__(self, config_file, new_api=True):
         self.reactor = FakeReactor()
@@ -418,6 +479,9 @@ class FakePrinter:
         self.objects['toolhead'] = self.toolhead
         self.extruder = FakeExtruder()
         self.objects['extruder'] = self.extruder
+        self.heaters = FakeHeaters()
+        self.heaters.add(self.extruder.heater)
+        self.objects['heaters'] = self.heaters
         self.force_moves = []
         self.gcode_states = []
         self._register_builtins()
@@ -430,6 +494,8 @@ class FakePrinter:
         return default
 
     def load_object(self, config, section):
+        if section == 'heaters':
+            return self.heaters
         if section == 'buttons':
             if 'buttons' not in self.objects:
                 self.objects['buttons'] = FakeButtons(self.reactor)
@@ -458,6 +524,29 @@ class FakePrinter:
 
     def get_start_args(self):
         return self.start_args
+
+    def add_heater_generic(self, name):
+        """[heater_generic <name>]: heater only, no extruder object"""
+        heater = self.heaters.add(FakeHeater(name))
+        heater.can_extrude = False
+        self.objects['heater_generic ' + name] = heater
+        return heater
+
+    def add_extruder(self, name):
+        ext = FakeExtruder(name)
+        self.heaters.add(ext.heater)
+        self.objects[name] = ext
+        return ext
+
+    def add_firmware_retraction(self):
+        fw = FakeFirmwareRetraction()
+        self.objects['firmware_retraction'] = fw
+
+        def set_retraction(gcmd):
+            for k, v in gcmd.params.items():
+                fw.values[k.lower()] = float(v)
+        self.gcode.register_command('SET_RETRACTION', set_retraction)
+        return fw
 
     def add_probe(self):
         probe = FakeProbe()
@@ -496,6 +585,36 @@ class FakePrinter:
         g.register_command('SET_GCODE_OFFSET', set_offset)
         g.register_command('FORCE_MOVE', force_move)
         g.register_command('PROBE', probe)
+
+        def activate(gcmd):
+            name = gcmd.params['EXTRUDER']
+            self.lookup_object(name)
+            th.active_extruder = name
+            self.activations.append(name)
+
+        def set_pa(gcmd):
+            ext = self.lookup_object(gcmd.params.get('EXTRUDER', 'extruder'))
+            if 'ADVANCE' in gcmd.params:
+                ext.pressure_advance = float(gcmd.params['ADVANCE'])
+            if 'SMOOTH_TIME' in gcmd.params:
+                ext.smooth_time = float(gcmd.params['SMOOTH_TIME'])
+
+        def temp_wait(gcmd):
+            self.temp_waits.append((gcmd.params['SENSOR'],
+                                    float(gcmd.params['MINIMUM'])))
+
+        def m104(gcmd, wait=False):
+            # Klipper's own M104/M109 only know the extruder heater
+            self.heaters.set_temperature(self.extruder.heater,
+                                         float(gcmd.params.get('S', 0)), wait)
+
+        self.activations = []
+        self.temp_waits = []
+        g.register_command('ACTIVATE_EXTRUDER', activate)
+        g.register_command('SET_PRESSURE_ADVANCE', set_pa)
+        g.register_command('TEMPERATURE_WAIT', temp_wait)
+        g.register_command('M104', m104)
+        g.register_command('M109', lambda gcmd: m104(gcmd, True))
 
 
 def make_module(dragons_den):
