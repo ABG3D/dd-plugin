@@ -66,6 +66,7 @@ The installer:
 - creates `~/printer_data/config/dragons-den/` and copies `dragonsnest.cfg` into it. An existing file is never overwritten, and an older `config/dragonsnest.cfg` is moved there with the `printer.cfg` include updated.
 - adds `[dragons_den]` and `[update_manager dragons_den]` (with `managed_services: klipper moonraker`) to `moonraker.conf` when they are missing
 - adds the **Dragons Den** entry to Mainsail's sidebar (`.theme/navi.json`, merged with your own entries)
+- copies the panel's background artwork to `.theme/dragons-den-bg.png`, where Moonraker serves it
 - restarts Klipper and Moonraker, then checks the files it installed
 
 Then:

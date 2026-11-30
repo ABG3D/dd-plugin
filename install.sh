@@ -8,7 +8,8 @@
 # updated), adds [dragons_den] and [update_manager dragons_den] (restarting
 # klipper and moonraker on updates) to moonraker.conf when missing, adds the
 # "Dragons Den" entry to Mainsail's sidebar
-# (<config>/.theme/navi.json + custom.css, merged with any existing content),
+# (<config>/.theme/navi.json + custom.css, merged with any existing content;
+# dragons-den-bg.png, the panel background, copied there),
 # and restarts the services.
 #
 # Usage: ./install.sh [-k klipper_dir] [-m moonraker_dir] [-c config_dir]
@@ -29,7 +30,7 @@ THEME=1
 VERIFY=0
 
 usage() {
-    sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
 }
 
@@ -93,8 +94,10 @@ theme() {
         echo "Config folder $CONFIG_PATH not found; skipping the Mainsail sidebar entry."
         return 0
     fi
-    if python3 "$SRCDIR/scripts/theme_install.py" "$action" "$THEME_DIR" "$SRCDIR/mainsail"; then
-        echo "Mainsail sidebar entry: ${action}ed in $THEME_DIR (reload Mainsail to see it)"
+    # navi.json + custom.css (merged) and the panel background image
+    # dragons-den-bg.png (copied), all in <config>/.theme
+    if python3 "$SRCDIR/scripts/theme_install.py" "$action" "$THEME_DIR" "$SRCDIR/mainsail" "$SRCDIR/theme"; then
+        echo "Mainsail sidebar entry and panel background: ${action}ed in $THEME_DIR (reload Mainsail to see it)"
     else
         echo "Mainsail sidebar entry not ${action}ed; see the message above." >&2
     fi

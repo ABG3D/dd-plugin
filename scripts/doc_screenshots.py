@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "klippy", "extras"))
@@ -233,8 +234,13 @@ MOCK = """<script>
   window.addEventListener('load', () => setTimeout(() => {
     const target = Q.get('drawer') ? document.getElementById('drawer')
                  : only ? document.getElementById(only) : document.querySelector('main');
-    const r = target.getBoundingClientRect();
-    document.documentElement.dataset.shotHeight = Math.ceil(r.bottom + window.scrollY + 12);
+    // Cards can reach below their grid rows while images load: use the
+    // lowest visible card, not the grid's own box
+    let bottom = target.getBoundingClientRect().bottom;
+    for (const c of target.querySelectorAll(':scope > *')) {
+      if (c.offsetParent !== null) bottom = Math.max(bottom, c.getBoundingClientRect().bottom);
+    }
+    document.documentElement.dataset.shotHeight = Math.ceil(bottom + window.scrollY + 12);
   }, 2500));
 })();
 </script>
@@ -243,6 +249,10 @@ MOCK = """<script>
 # (file, state, card or None for the whole page, theme, extra)
 SHOTS = [
     ("panel-overview.png", "main", None, "dark", {'header': '1'}),
+    # A desktop window as it really is (fixed size, not the whole page):
+    # the background artwork behind the translucent cards
+    ("panel-background.png", "main", None, "dark",
+     {'header': '1', '_width': 1600, '_height': 900}),
     ("panel-edit-layout.png", "main", None, "dark", {'header': '1', 'edit': '1'}),
     ("panel-light.png", "main", "card-indicator", "light", {'header': '1', '_width': 760}),
     ("card-attached-tool.png", "main", "card-indicator", "dark", {'_width': 520}),
@@ -295,6 +305,10 @@ def main(argv=None):
             html = f.read()
         html = html.replace("<script>", MOCK % {'data': json.dumps(data)} +
                             "<script>", 1)
+        # The panel background, as install.sh puts it in <config>/.theme
+        html = html.replace("/server/files/config/.theme/dragons-den-bg.png",
+                            "file://" + urllib.parse.quote(os.path.join(
+                                ROOT, "theme", "dragons-den-bg.png")))
         page = os.path.join(tmp, "panel.html")
         with open(page, "w") as f:
             f.write(html)
@@ -303,7 +317,8 @@ def main(argv=None):
             if card:
                 q['only'] = card
             width = extra.get('_width', WIDTH)
-            q.update({k: v for k, v in extra.items() if k != '_width'})
+            q.update({k: v for k, v in extra.items()
+                      if k not in ('_width', '_height')})
             url = "file://%s?%s" % (page, "&".join(
                 "%s=%s" % kv for kv in q.items()))
             dom = chrome(binary, ["--window-size=%d,1200" % width,
@@ -311,7 +326,8 @@ def main(argv=None):
             marker = 'data-shot-height="'
             if marker not in dom:
                 raise SystemExit("%s: page did not render" % (name,))
-            height = int(dom.split(marker, 1)[1].split('"', 1)[0])
+            height = extra.get('_height') or int(
+                dom.split(marker, 1)[1].split('"', 1)[0])
             dest = os.path.join(args.out, name)
             res = chrome(binary, ["--window-size=%d,%d" % (width, height),
                                   "--screenshot=%s" % (dest,), url])

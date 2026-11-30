@@ -8,13 +8,20 @@ Both may already hold the user's own content, so this script merges:
 our navi entry is added (or replaced, matched by href) and our CSS lives
 between marker comments that are replaced on every install.
 
+Images for the Dragons Den panel (IMAGES, from <images_dir>) are copied
+into <config>/.theme/ too, so Moonraker serves them at
+/server/files/config/.theme/<name>; uninstall removes them.
+
 Usage:
-  theme_install.py install   <theme_dir> <assets_dir>
-  theme_install.py uninstall <theme_dir> <assets_dir>
+  theme_install.py install   <theme_dir> <assets_dir> [<images_dir>]
+  theme_install.py uninstall <theme_dir> <assets_dir> [<images_dir>]
 """
 import json
 import os
+import shutil
 import sys
+
+IMAGES = ("dragons-den-bg.png",)
 
 CSS_BEGIN = "/* >>> dragons_den (managed by dd-plugin install.sh) >>> */"
 CSS_END = "/* <<< dragons_den <<< */"
@@ -105,8 +112,28 @@ def remove_css(path):
         os.remove(path)
 
 
-def install(theme_dir, assets_dir):
+def copy_images(theme_dir, images_dir):
+    for name in IMAGES:
+        src = os.path.join(images_dir, name)
+        if not os.path.exists(src):
+            raise ThemeError("%s is missing" % (src,))
+        dst = os.path.join(theme_dir, name)
+        tmp = dst + ".tmp"
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dst)
+
+
+def remove_images(theme_dir):
+    for name in IMAGES:
+        path = os.path.join(theme_dir, name)
+        if os.path.exists(path):
+            os.remove(path)
+
+
+def install(theme_dir, assets_dir, images_dir=None):
     os.makedirs(theme_dir, exist_ok=True)
+    if images_dir:
+        copy_images(theme_dir, images_dir)
     with open(os.path.join(assets_dir, "navi.json"), encoding='utf-8') as f:
         entries = json.load(f)
     merge_navi(os.path.join(theme_dir, "navi.json"), entries)
@@ -114,7 +141,8 @@ def install(theme_dir, assets_dir):
                _read(os.path.join(assets_dir, "custom.css")))
 
 
-def uninstall(theme_dir, assets_dir):
+def uninstall(theme_dir, assets_dir, images_dir=None):
+    remove_images(theme_dir)
     with open(os.path.join(assets_dir, "navi.json"), encoding='utf-8') as f:
         entries = json.load(f)
     remove_navi(os.path.join(theme_dir, "navi.json"), entries)
@@ -122,11 +150,11 @@ def uninstall(theme_dir, assets_dir):
 
 
 def main(argv):
-    if len(argv) != 4 or argv[1] not in ('install', 'uninstall'):
+    if len(argv) not in (4, 5) or argv[1] not in ('install', 'uninstall'):
         sys.stderr.write(__doc__)
         return 2
     try:
-        (install if argv[1] == 'install' else uninstall)(argv[2], argv[3])
+        (install if argv[1] == 'install' else uninstall)(*argv[2:])
     except ThemeError as e:
         sys.stderr.write("theme_install: %s\n" % (e,))
         return 1

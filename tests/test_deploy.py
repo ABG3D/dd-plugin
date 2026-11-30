@@ -47,6 +47,15 @@ def test_repo_navi_entry_is_what_mainsail_reads():
     assert entry['icon'].startswith('M')
 
 
+def test_files_check_missing_background_warns(tmp_path):
+    config, klipper, _ = installed(tmp_path)
+    (config / ".theme" / "dragons-den-bg.png").unlink()
+    rep = check_deploy.Report()
+    check_deploy.check_files(rep, str(config), str(klipper))
+    assert statuses(rep)['.theme/dragons-den-bg.png'] == 'warn'
+    assert not rep.failed
+
+
 def test_files_check_after_install(tmp_path):
     config, klipper, out = installed(tmp_path)
     rep = check_deploy.Report()
@@ -55,6 +64,7 @@ def test_files_check_after_install(tmp_path):
     st = statuses(rep)
     assert st['.theme/navi.json'] == 'ok'
     assert st['.theme/custom.css'] == 'ok'
+    assert st['.theme/dragons-den-bg.png'] == 'ok'
     assert st['moonraker.conf [dragons_den]'] == 'ok'
     assert st['klippy/extras/dd_tool.py'] == 'ok'
     # install.sh runs the file check and points at -v

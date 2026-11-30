@@ -106,6 +106,11 @@ def check_files(rep, config, klipper=None, moonraker=None):
     rep.add(OK if has_css else WARN, ".theme/custom.css",
             "Dragons Den styles " + ("present" if has_css else "missing"),
             "run install.sh (optional: only styles the entry)")
+    bg = os.path.join(theme, "dragons-den-bg.png")
+    rep.add(OK if os.path.exists(bg) else WARN, ".theme/dragons-den-bg.png",
+            "panel background " + ("present" if os.path.exists(bg)
+                                   else "missing"),
+            "run install.sh (optional: only the panel background)")
     nest = os.path.join(config, "dragons-den", "dragonsnest.cfg")
     rep.add(OK if os.path.exists(nest) else FAIL, "dragons-den/dragonsnest.cfg",
             "present" if os.path.exists(nest) else "missing",

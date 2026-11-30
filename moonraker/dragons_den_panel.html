@@ -180,12 +180,37 @@
   .layout-ctl .size { opacity: .7; margin: 0 4px; }
   main.editing .rs-handle { display: block; position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; cursor: nwse-resize;
                             background: linear-gradient(135deg, transparent 50%, rgb(var(--v-theme-primary)) 50%); z-index: 1; }
+  /* Dragons Den artwork behind the dashboard: installed by install.sh into
+     <config>/.theme and served by Moonraker. Sharp (no blur on the image),
+     fixed to the window; the cards above are translucent so it shows
+     through them and between them. */
+  #dd-dashboard-container { position: relative; min-height: 100vh; isolation: isolate; }
+  #dd-dashboard-container::before {
+    content: ''; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+    background-image: var(--dd-bg, url('/server/files/config/.theme/dragons-den-bg.png'));
+    background-size: contain; background-position: center center; background-repeat: no-repeat;
+    background-attachment: fixed; opacity: .62;
+  }
+  :root[data-theme="light"] #dd-dashboard-container::before { opacity: .55; }
+  #dd-dashboard-container .v-app-bar { background: rgba(24, 24, 28, .72); backdrop-filter: blur(6px);
+                                       -webkit-backdrop-filter: blur(6px); }
+  #dd-dashboard-container main > .v-card {
+    background-color: rgba(24, 24, 28, .58) !important; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    border: 1px solid rgba(255, 255, 255, .12);
+  }
+  #dd-dashboard-container main > .v-card > .v-card-title { background: rgba(255, 255, 255, .04); }
+  /* Light theme: the same glass, light */
+  :root[data-theme="light"] #dd-dashboard-container .v-app-bar { background: rgba(255, 255, 255, .72); }
+  :root[data-theme="light"] #dd-dashboard-container main > .v-card {
+    background-color: rgba(255, 255, 255, .66) !important; border-color: rgba(0, 0, 0, .12);
+  }
 </style>
 <!-- The user's Mainsail theme overrides apply here too -->
 <link rel="stylesheet" href="/server/files/config/.theme/custom.css">
 </head>
 <body>
 <svg style="display:none"><symbol id="dd-nozzle" viewBox="0 0 24 24"><path d="M7,2H17V8H19V13H16.5L13,17H11L7.5,13H5V8H7V2M10,22H2V20H10A1,1 0 0,0 11,19V18H13V19A3,3 0 0,1 10,22Z"/></symbol><symbol id="dd-gear" viewBox="0 0 24 24"><path d="M12,15.5A3.5,3.5 0 0,1 8.5,12A3.5,3.5 0 0,1 12,8.5A3.5,3.5 0 0,1 15.5,12A3.5,3.5 0 0,1 12,15.5M19.43,12.97C19.47,12.65 19.5,12.33 19.5,12C19.5,11.67 19.47,11.34 19.43,11L21.54,9.37C21.73,9.22 21.78,8.95 21.66,8.73L19.66,5.27C19.54,5.05 19.27,4.96 19.05,5.05L16.56,6.05C16.04,5.66 15.5,5.32 14.87,5.07L14.5,2.42C14.46,2.18 14.25,2 14,2H10C9.75,2 9.54,2.18 9.5,2.42L9.13,5.07C8.5,5.32 7.96,5.66 7.44,6.05L4.95,5.05C4.73,4.96 4.46,5.05 4.34,5.27L2.34,8.73C2.21,8.95 2.27,9.22 2.46,9.37L4.57,11C4.53,11.34 4.5,11.67 4.5,12C4.5,12.33 4.53,12.65 4.57,12.97L2.46,14.63C2.27,14.78 2.21,15.05 2.34,15.27L4.34,18.73C4.46,18.95 4.73,19.03 4.95,18.95L7.44,17.94C7.96,18.34 8.5,18.68 9.13,18.93L9.5,21.58C9.54,21.82 9.75,22 10,22H14C14.25,22 14.46,21.82 14.5,21.58L14.87,18.93C15.5,18.67 16.04,18.34 16.56,17.94L19.05,18.95C19.27,19.03 19.54,18.95 19.66,18.73L21.66,15.27C21.78,15.05 21.73,14.78 21.54,14.63L19.43,12.97Z"/></symbol><symbol id="dd-pencil" viewBox="0 0 24 24"><path d="M20.71,7.04C21.1,6.65 21.1,6 20.71,5.63L18.37,3.29C18,2.9 17.35,2.9 16.96,3.29L15.12,5.12L18.87,8.87M3,17.25V21H6.75L17.81,9.93L14.06,6.18L3,17.25Z"/></symbol></svg>
+<div id="dd-dashboard-container">
 <header class="v-app-bar">
   <a class="v-btn v-btn--outlined" href="/">&larr; Mainsail</a>
   <h1><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Dragons Den</h1>
@@ -498,6 +523,7 @@
     <div class="v-card-text"><div id="console"></div></div>
   </section>
 </main>
+</div>
 <div id="toast"></div>
 
 <script>
@@ -899,6 +925,7 @@
     // saved since the last restart
     if (!settingsDirty) fillSettings(Object.assign({}, s, dd.pending_settings || {}));
     draw();
+    reflow();                 // cards may have changed height
   }
 
   function renderPrompt(prompt) {
@@ -1097,7 +1124,10 @@
       c.style.setProperty('--rows', Math.max(1, Math.ceil((c.getBoundingClientRect().height + GAP) / (ROW + GAP))));
     }
   }
-  const ro = new ResizeObserver(() => requestAnimationFrame(reflow));
+  // Re-measure as soon as a card changes size (not on the next animation
+  // frame: background tabs skip those). Row spans move cards but don't
+  // change their heights, so this can't loop.
+  const ro = new ResizeObserver(() => reflow());
   mainEl.querySelectorAll(':scope > .v-card').forEach(c => ro.observe(c));
   window.addEventListener('resize', () => applyLayout(layout, false));
   function setSize(name, dw, dh, abs) {

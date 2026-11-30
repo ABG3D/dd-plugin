@@ -266,6 +266,55 @@ def load_theme_module():
 
 
 ASSETS = os.path.join(ROOT, "mainsail")
+BG_IMAGE = os.path.join(ROOT, "theme", "dragons-den-bg.png")
+
+
+def test_background_image_asset():
+    data = open(BG_IMAGE, 'rb').read()
+    # a JPEG or PNG image any browser decodes (content, not the extension)
+    assert data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n"
+    assert len(data) > 10000
+
+
+def test_theme_install_copies_and_removes_background(tmp_path):
+    theme = load_theme_module()
+    tdir = tmp_path / ".theme"
+    images = os.path.dirname(BG_IMAGE)
+    assert theme.main(["x", "install", str(tdir), ASSETS, images]) == 0
+    assert (tdir / "dragons-den-bg.png").read_bytes() == \
+        open(BG_IMAGE, 'rb').read()
+    theme.install(str(tdir), ASSETS, images)        # re-run: replaced
+    assert theme.main(["x", "uninstall", str(tdir), ASSETS, images]) == 0
+    assert not (tdir / "dragons-den-bg.png").exists()
+    assert theme.main(["x", "install", str(tdir), ASSETS,
+                       str(tmp_path / "missing")]) == 1
+
+
+def test_panel_background_and_glass_cards():
+    """The artwork stays sharp behind translucent cards."""
+    import re
+    html = open(os.path.join(ROOT, "moonraker",
+                             "dragons_den_panel.html")).read()
+    assert '<div id="dd-dashboard-container">' in html
+    body = html[html.index('<div id="dd-dashboard-container">'):]
+    assert body.index('<header') < body.index('</main>') < body.index(
+        '</div>\n<div id="toast">')
+    css = html[html.index("#dd-dashboard-container::before"):]
+    rule = css[:css.index("}")]
+    assert "url('/server/files/config/.theme/dragons-den-bg.png')" in rule
+    for prop in ("background-position: center center",
+                 "background-repeat: no-repeat",
+                 "background-attachment: fixed"):
+        assert prop in rule
+    assert re.search(r"background-size: (cover|contain)", rule)
+    opacity = float(re.search(r"opacity: ([.\d]+)", rule).group(1))
+    assert 0.55 <= opacity <= 0.70
+    assert "blur" not in rule and "filter" not in rule     # image stays sharp
+    card = html[html.index("#dd-dashboard-container main > .v-card {"):]
+    card = card[:card.index("}")]
+    assert "background-color: rgba(24, 24, 28, .58) !important" in card
+    assert "backdrop-filter: blur(6px)" in card
+    assert "border: 1px solid rgba(255, 255, 255, .12)" in card
 
 
 def test_navi_asset_is_valid():
@@ -336,10 +385,14 @@ def test_install_sh_deploys_theme(tmp_path):
     assert "Dragons Den" in (config / ".theme" / "navi.json").read_text()
     assert (config / ".theme" / "custom.css").read_text() \
         .startswith("/* mine */")
+    bg = config / ".theme" / "dragons-den-bg.png"
+    assert not os.path.islink(str(bg))              # a copy Moonraker serves
+    assert bg.read_bytes() == open(BG_IMAGE, 'rb').read()
     out = subprocess.run(args + ["-u"], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
     assert not os.path.lexists(str(link))
     assert not (config / ".theme" / "navi.json").exists()
+    assert not bg.exists()
     assert (config / ".theme" / "custom.css").read_text() == "/* mine */\n"
     assert (config / "dragons-den" / "dragonsnest.cfg").exists()
     assert not os.path.lexists(
