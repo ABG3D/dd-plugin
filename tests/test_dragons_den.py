@@ -1715,3 +1715,64 @@ def test_dd_tool_module_loads_tool_sections(tmp_path):
         name="dd_tool T1"))
     assert (params.tool, params.heater, params.section) == (
         1, 'extruder1', 'dd_tool T1')
+
+
+######################################################################
+# FIRMWARE_RESTART once after a plugin update
+######################################################################
+
+def start(tmp_path, monkeypatch, version, **options):
+    monkeypatch.setattr(dragons_den, 'code_version', lambda: version)
+    return make(tmp_path, **options)
+
+
+def test_first_start_records_version_without_restart(tmp_path, monkeypatch):
+    printer, den = start(tmp_path, monkeypatch, "aaa111")
+    assert printer.firmware_restarts == 0
+    stamp = tmp_path / "dragons-den" / ".dd_plugin_version"
+    assert stamp.read_text().strip() == "aaa111"
+
+
+def test_update_restarts_firmware_once(tmp_path, monkeypatch):
+    start(tmp_path, monkeypatch, "aaa111")
+    # Moonraker updates the repo and restarts klipper (managed_services)
+    printer, den = start(tmp_path, monkeypatch, "bbb222")
+    assert printer.firmware_restarts == 1
+    assert den.updated_from == "aaa111"
+    assert any("FIRMWARE_RESTART" in m for m in printer.gcode.info)
+    # The FIRMWARE_RESTART starts Klipper again: no second restart
+    printer, den = start(tmp_path, monkeypatch, "bbb222")
+    assert printer.firmware_restarts == 0
+
+
+def test_update_restart_can_be_disabled(tmp_path, monkeypatch):
+    start(tmp_path, monkeypatch, "aaa111")
+    printer, den = start(tmp_path, monkeypatch, "bbb222",
+                         firmware_restart_on_update='False')
+    assert printer.firmware_restarts == 0
+    stamp = tmp_path / "dragons-den" / ".dd_plugin_version"
+    assert stamp.read_text().strip() == "bbb222"
+
+
+def test_update_restart_never_loops_when_stamp_unwritable(tmp_path,
+                                                         monkeypatch):
+    start(tmp_path, monkeypatch, "aaa111")
+    stamp = tmp_path / "dragons-den" / ".dd_plugin_version"
+    stamp.unlink()
+    stamp.mkdir()           # cannot be written as a file
+    printer, den = start(tmp_path, monkeypatch, "bbb222")
+    assert printer.firmware_restarts == 0
+
+
+def test_code_version_reads_git_head(tmp_path):
+    git = tmp_path / ".git"
+    (git / "refs" / "heads").mkdir(parents=True)
+    (git / "HEAD").write_text("ref: refs/heads/main\n")
+    (git / "refs" / "heads" / "main").write_text("abc123\n")
+    assert dragons_den._git_head(str(tmp_path)) == "abc123"
+    (git / "refs" / "heads" / "main").unlink()
+    (git / "packed-refs").write_text("# pack\ndef456 refs/heads/main\n")
+    assert dragons_den._git_head(str(tmp_path)) == "def456"
+    assert dragons_den._git_head(str(tmp_path / "nope")) is None
+    # This checkout: a commit id or a file hash
+    assert dragons_den.code_version()

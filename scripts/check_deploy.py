@@ -127,6 +127,17 @@ def check_files(rep, config, klipper=None, moonraker=None):
     except (IOError, OSError):
         has_comp = None
     if has_comp is not None:
+        managed = _managed_services(mconf)
+        if managed is None:
+            rep.add(WARN, "moonraker.conf [update_manager dragons_den]",
+                    "missing: no updates through Moonraker",
+                    "run install.sh, or add the block from the docs")
+        else:
+            good = {'klipper', 'moonraker'} <= set(managed)
+            rep.add(OK if good else WARN,
+                    "moonraker.conf [update_manager dragons_den]",
+                    "managed_services: %s" % (" ".join(managed) or "none",),
+                    "set managed_services: klipper moonraker")
         rep.add(OK if has_comp else FAIL, "moonraker.conf [dragons_den]",
                 "present" if has_comp else "missing: the sidebar link opens"
                 " a 404 without it",
@@ -142,6 +153,23 @@ def check_files(rep, config, klipper=None, moonraker=None):
         rep.add(OK if good else FAIL, rel,
                 "linked" if good else "missing or broken link",
                 "run install.sh")
+
+
+def _managed_services(path):
+    """managed_services of [update_manager dragons_den]; None if absent."""
+    section, found = None, None
+    with open(path, encoding='utf-8') as f:
+        for line in f:
+            text = line.split('#', 1)[0].strip()
+            if text.startswith('['):
+                section = text
+                if text == "[update_manager dragons_den]":
+                    found = []
+                continue
+            if section == "[update_manager dragons_den]" and \
+                    text.startswith("managed_services"):
+                found = text.split(':', 1)[1].split()
+    return found
 
 
 def _get(url, timeout=5):

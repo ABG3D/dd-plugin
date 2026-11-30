@@ -671,6 +671,11 @@ class FakePrinter:
             cf.set(section, 'pid_Ki', '%.3f' % 1.25)
             cf.set(section, 'pid_Kd', '%.3f' % 92.4)
 
+        self.firmware_restarts = 0
+
+        def firmware_restart(gcmd):
+            self.firmware_restarts += 1
+        g.register_command('FIRMWARE_RESTART', firmware_restart)
         self.pid_runs = []
         g.register_command('PID_CALIBRATE', pid_calibrate)
         self.activations = []

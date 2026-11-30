@@ -25,6 +25,7 @@ It is applied directly as a G-code offset (SET_GCODE_OFFSET), so T0 is always
 0,0,0.
 """
 import configparser
+import hashlib
 import logging
 import os
 import re
@@ -54,7 +55,53 @@ DEFAULT_HEADER = [
 
 TOOLCHANGE_STATE = "_dragons_den_toolchange"
 NEST_DIR = "dragons-den"
+UPDATE_STAMP = ".dd_plugin_version"
 NEST_NAME = "dragonsnest.cfg"
+
+
+def _git_head(repo):
+    """Commit id of a git checkout, read from .git without running git."""
+    git = os.path.join(repo, ".git")
+    try:
+        with open(os.path.join(git, "HEAD")) as f:
+            head = f.read().strip()
+    except (IOError, OSError):
+        return None
+    if not head.startswith("ref:"):
+        return head or None
+    ref = head[4:].strip()
+    try:
+        with open(os.path.join(git, ref)) as f:
+            return f.read().strip() or None
+    except (IOError, OSError):
+        pass
+    try:
+        with open(os.path.join(git, "packed-refs")) as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) == 2 and parts[1] == ref:
+                    return parts[0]
+    except (IOError, OSError):
+        pass
+    return None
+
+
+def code_version():
+    """Identifies the installed plugin: the git commit of the dd-plugin
+    checkout this module is linked from, else a hash of the module files."""
+    here = os.path.realpath(__file__)
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(here)))
+    head = _git_head(repo)
+    if head:
+        return head
+    digest = hashlib.sha1()
+    for name in ("dragons_den.py", "dd_tool.py"):
+        try:
+            with open(os.path.join(os.path.dirname(here), name), 'rb') as f:
+                digest.update(f.read())
+        except (IOError, OSError):
+            pass
+    return "sha1:" + digest.hexdigest()
 
 
 def _num(value):
@@ -390,11 +437,16 @@ class DragonsDen:
         self.temp_tolerance = config.getfloat('temp_tolerance', 2., minval=0.)
         self.redirect_temp_commands = config.getboolean(
             'redirect_temp_commands', True)
+        # After an update of this plugin (Moonraker update manager or a
+        # git pull), run FIRMWARE_RESTART once so MCUs and host resync
+        self.firmware_restart_on_update = config.getboolean(
+            'firmware_restart_on_update', True)
         self.pheaters = self.printer.load_object(config, 'heaters')
         self.tools = {}             # tool -> ToolParams, filled at connect
         self._base_tuning = {}      # extruder PA / retraction defaults
         self._orig_temp_cmds = {}
         self._lock_tool = None      # hotend being locked / unlocked
+        self.updated_from = None    # previous version, after an update
         self._file_sections = {}    # dragonsnest.cfg sections, as saved
         self._running_config = {}   # the config Klipper started with
         self.config_conflicts = []
@@ -620,6 +672,59 @@ class DragonsDen:
             # Give the MCU a moment to report the initial pin states
             self.reactor.register_callback(self._sensor_event,
                                            self.reactor.monotonic() + 1.)
+        self._check_update()
+
+    def _update_stamp_path(self):
+        return os.path.join(os.path.dirname(self.nest.path), UPDATE_STAMP)
+
+    def _check_update(self):
+        """FIRMWARE_RESTART once when the plugin code changed since the
+        last start. The new version is recorded before the restart, so the
+        restart cannot repeat; a first start only records it."""
+        try:
+            version = code_version()
+        except Exception:
+            logging.exception("dragons_den: unable to read the plugin version")
+            return
+        path = self._update_stamp_path()
+        try:
+            with open(path, 'r') as f:
+                old = f.read().strip()
+        except (IOError, OSError):
+            old = None
+        if old == version:
+            return
+        try:
+            folder = os.path.dirname(path)
+            if folder and not os.path.isdir(folder):
+                os.makedirs(folder)
+            tmp = path + ".tmp"
+            with open(tmp, 'w') as f:
+                f.write(version + "\n")
+            os.replace(tmp, path)
+        except (IOError, OSError):
+            # Without a record a restart could loop: skip it
+            logging.exception("dragons_den: unable to write %s", path)
+            return
+        self.updated_from = old
+        if old is None or not self.firmware_restart_on_update:
+            return
+        if self._is_printing():
+            self._respond("plugin updated; FIRMWARE_RESTART skipped because"
+                          " a print is running")
+            return
+        self._respond("plugin updated (%s -> %s): FIRMWARE_RESTART to resync"
+                      " the MCUs" % (old[:10], version[:10]))
+        logging.info("dragons_den: updated %s -> %s, FIRMWARE_RESTART",
+                     old, version)
+        self.reactor.register_callback(self._firmware_restart,
+                                       self.reactor.monotonic() + 2.)
+
+    def _firmware_restart(self, eventtime=None):
+        try:
+            self.gcode.run_script("FIRMWARE_RESTART")
+        except Exception:
+            logging.exception("dragons_den: FIRMWARE_RESTART failed")
 
     def _make_tool_cmd(self, tool):
         def cmd(gcmd):

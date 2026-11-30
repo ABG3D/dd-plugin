@@ -176,3 +176,86 @@ def test_page_javascript_syntax(tmp_path, name):
         out = subprocess.run(["node", "--check", str(path)],
                              capture_output=True, text=True)
         assert out.returncode == 0, out.stderr
+
+
+def test_install_adds_moonraker_update_manager(tmp_path):
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "moonraker.conf").write_text("[server]\nhost: 0.0.0.0\n")
+    out = run_install(tmp_path, config)
+    conf = (config / "moonraker.conf").read_text()
+    assert conf.startswith("[server]\nhost: 0.0.0.0\n")
+    assert "\n[dragons_den]\n" in conf
+    block = conf.split("[update_manager dragons_den]", 1)[1]
+    assert "type: git_repo" in block
+    assert "path: %s" % (ROOT,) in block
+    assert "managed_services: klipper moonraker" in block
+    assert (config / "moonraker.conf.dd-backup").read_text() == \
+        "[server]\nhost: 0.0.0.0\n"
+    assert "Added Dragons Den sections" in out.stdout
+    # Idempotent
+    run_install(tmp_path, config)
+    again = (config / "moonraker.conf").read_text()
+    assert again == conf
+    rep = check_deploy.Report()
+    check_deploy.check_files(rep, str(config))
+    assert statuses(rep)["moonraker.conf [update_manager dragons_den]"] == \
+        'ok'
+
+
+def test_install_warns_about_unmanaged_update_block(tmp_path):
+    config = tmp_path / "config"
+    config.mkdir()
+    text = ("[dragons_den]\n\n[update_manager dragons_den]\ntype: git_repo\n"
+            "path: ~/dd-plugin\n")
+    (config / "moonraker.conf").write_text(text)
+    out = run_install(tmp_path, config)
+    assert (config / "moonraker.conf").read_text() == text   # untouched
+    assert "managed_services: klipper moonraker" in out.stdout
+    rep = check_deploy.Report()
+    check_deploy.check_files(rep, str(config))
+    assert statuses(rep)["moonraker.conf [update_manager dragons_den]"] == \
+        'warn'
+
+
+def _slug(heading):
+    """GitHub's heading anchor"""
+    s = heading.strip().lower()
+    s = re.sub(r"[^\w\- ]", "", s)
+    return s.replace(" ", "-")
+
+
+@pytest.mark.parametrize("doc", ["README.md", "documentation/README.md"])
+def test_docs_images_and_anchors_resolve(doc):
+    path = os.path.join(ROOT, doc)
+    text = open(path).read()
+    base = os.path.dirname(path)
+    for img in re.findall(r"!\[[^\]]*\]\(([^)]+)\)", text):
+        assert os.path.exists(os.path.join(base, img)), img
+    for target in re.findall(r"\]\(([^)#]*)#([^)]+)\)", text):
+        file_part, anchor = target
+        other = os.path.join(base, file_part) if file_part else path
+        heads = re.findall(r"^#+ (.+)$", open(other).read(), re.M)
+        assert anchor in {_slug(h) for h in heads}, (doc, anchor)
+
+
+def test_root_readme_is_lean():
+    text = open(os.path.join(ROOT, "README.md")).read()
+    heads = re.findall(r"^## (.+)$", text, re.M)
+    assert heads == ["How a tool change works", "Installation",
+                     "Configuration", "License"]
+    assert "documentation/README.md" in text
+
+
+def test_documentation_labels_config_as_examples():
+    text = open(os.path.join(ROOT, "documentation", "README.md")).read()
+    blocks = re.findall(r"```ini\n(.*?)```", text, re.S)
+    assert blocks
+    for block in blocks:
+        assert "EXAMPLE" in block or "example" in block, block[:80]
+    assert "All configuration snippets on this page are examples" in text
+    for heading in ("Shared extruder configuration", "What changes with a "
+                    "hotend", "Toolhead and dock sensors", "Updates through "
+                    "Moonraker", "Mainsail panel guide",
+                    "Troubleshooting and common errors"):
+        assert "## " + heading in text

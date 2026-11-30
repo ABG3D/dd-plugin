@@ -5,7 +5,9 @@
 # repository into Klipper and Moonraker, creates <config>/dragons-den/ and
 # copies the dragonsnest.cfg template into it (only if none exists yet; an
 # older <config>/dragonsnest.cfg is moved there and the printer.cfg include
-# updated), adds the "Dragons Den" entry to Mainsail's sidebar
+# updated), adds [dragons_den] and [update_manager dragons_den] (restarting
+# klipper and moonraker on updates) to moonraker.conf when missing, adds the
+# "Dragons Den" entry to Mainsail's sidebar
 # (<config>/.theme/navi.json + custom.css, merged with any existing content),
 # and restarts the services.
 #
@@ -27,7 +29,7 @@ THEME=1
 VERIFY=0
 
 usage() {
-    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
 }
 
@@ -144,7 +146,45 @@ fix_include() {
     echo "Updated the include in $cfg (backup: printer.cfg.dd-backup)"
 }
 
+# moonraker.conf: the panel component and update_manager entry. Updates
+# restart klipper and moonraker (managed_services); dragons_den then runs
+# FIRMWARE_RESTART once when it sees the new version.
+moonraker_conf() {
+    local conf="$CONFIG_PATH/moonraker.conf" changed=0
+    if [ ! -f "$conf" ]; then
+        echo "No $conf; add [dragons_den] and [update_manager dragons_den] yourself."
+        return 0
+    fi
+    cp "$conf" "$conf.dd-backup.tmp"
+    if ! grep -q '^\[dragons_den\]' "$conf"; then
+        printf '\n# Dragons Den control panel (/server/dragons_den/panel)\n[dragons_den]\n' >> "$conf"
+        changed=1
+    fi
+    if ! grep -q '^\[update_manager dragons_den\]' "$conf"; then
+        {
+            echo
+            echo "# Dragons Den updates: restart klipper and moonraker after an update"
+            echo "[update_manager dragons_den]"
+            echo "type: git_repo"
+            echo "path: $SRCDIR"
+            echo "origin: https://github.com/ABG3D/dd-plugin.git"
+            echo "primary_branch: main"
+            echo "managed_services: klipper moonraker"
+        } >> "$conf"
+        changed=1
+    elif ! awk '/^\[update_manager dragons_den\]/{s=1;next} /^\[/{s=0} s && /^managed_services:/ && /klipper/ && /moonraker/ {f=1} END{exit !f}' "$conf"; then
+        echo "WARNING: set 'managed_services: klipper moonraker' in [update_manager dragons_den] of $conf"
+    fi
+    if [ "$changed" -eq 1 ]; then
+        mv "$conf.dd-backup.tmp" "$conf.dd-backup"
+        echo "Added Dragons Den sections to $conf (backup: moonraker.conf.dd-backup)"
+    else
+        rm -f "$conf.dd-backup.tmp"
+    fi
+}
+
 if [ -d "$CONFIG_PATH" ]; then
+    moonraker_conf
     mkdir -p "$NEST_DIR"
     OLD_NEST="$CONFIG_PATH/dragonsnest.cfg"
     if [ -e "$NEST_FILE" ]; then
