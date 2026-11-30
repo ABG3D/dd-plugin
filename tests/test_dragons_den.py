@@ -1776,3 +1776,215 @@ def test_code_version_reads_git_head(tmp_path):
     assert dragons_den._git_head(str(tmp_path / "nope")) is None
     # This checkout: a commit id or a file hash
     assert dragons_den.code_version()
+
+
+######################################################################
+# Sensor query, per-sensor switches, hotend colors
+######################################################################
+
+def sensor_rows(den):
+    return {s['id']: s for s in den.get_status()['sensor_list']}
+
+
+def test_sensor_list_lists_every_slot(tmp_path):
+    printer, den, buttons = make_sensored(tmp_path, docks=(0, 2))
+    seat(buttons, toolhead=True, docks={0: True, 2: False})
+    rows = sensor_rows(den)
+    assert [r for r in rows] == ['toolhead', 'dock_t0', 'dock_t1', 'dock_t2']
+    assert rows['toolhead']['detected'] is True
+    assert rows['toolhead']['pin'] == TH_PIN
+    assert rows['dock_t0']['detected'] is True
+    assert rows['dock_t2']['detected'] is False
+    assert rows['dock_t1']['configured'] is False
+    assert rows['dock_t1']['detected'] is None
+    assert rows['dock_t1']['setting'] == 'dock_sensor_t1_enabled'
+
+
+def test_query_sensors_reports_states(tmp_path):
+    printer, den, buttons = make_sensored(tmp_path, docks=(0, 1))
+    seat(buttons, toolhead=False, docks={0: True, 1: False})
+    printer.gcode.run("DD_QUERY_SENSORS")
+    out = printer.gcode.info[-1]
+    assert "Toolhead Sensor (%s): Not Detected" % (TH_PIN,) in out
+    assert "Dock T0 (%s): Detected" % (DOCK_PINS[0],) in out
+    assert "Dock T1 (%s): Not Detected" % (DOCK_PINS[1],) in out
+    assert "Dock T2: not configured" in out
+
+
+def test_query_sensors_without_sensors(tmp_path):
+    printer, den = make(tmp_path)
+    printer.gcode.run("DD_QUERY_SENSORS")
+    out = printer.gcode.info[-1]
+    assert "Toolhead Sensor: not configured" in out
+    assert "Dock T0: not configured" in out and "Dock T1: not configured" in out
+
+
+def test_query_sensors_includes_filament_and_probe(tmp_path):
+    class Obj:
+        def __init__(self, status):
+            self.status = status
+
+        def get_status(self, eventtime):
+            return self.status
+    printer = FakePrinter(str(tmp_path / "printer.cfg"))
+    printer.add_object('filament_switch_sensor runout',
+                       Obj({'filament_detected': True, 'enabled': True}))
+    printer.add_object('probe', Obj({'last_query': False}))
+    den = dragons_den.load_config(FakeConfig(printer, BASE_OPTIONS))
+    printer.send_event("klippy:connect")
+    printer.send_event("klippy:ready")
+    rows = sensor_rows(den)
+    assert rows['filament_switch_sensor runout']['detected'] is True
+    assert rows['filament_switch_sensor runout']['sensor'] == 'runout'
+    assert rows['probe']['detected'] is False
+    printer.gcode.run("DD_QUERY_SENSORS")
+    assert "Filament runout: Detected" in printer.gcode.info[-1]
+    assert "Probe: Not Detected (last QUERY_PROBE)" in printer.gcode.info[-1]
+
+
+def test_sensor_switches_saved_and_applied(tmp_path):
+    printer, den, buttons = make_sensored(tmp_path, docks=(0, 1))
+    printer.gcode.run("DD_SET_CONFIG TOOLHEAD_SENSOR_ENABLED=False"
+                      " DOCK_SENSOR_T1_ENABLED=False")
+    cfg = read_cfg(nest_path(tmp_path))
+    assert cfg['dragons_den']['toolhead_sensor_enabled'] == 'False'
+    assert cfg['dd_tool T1']['dock_sensor_enabled'] == 'False'
+    assert cfg['dd_tool T1']['tool_number'] == '1'
+    assert den.restart_pending
+    assert den.get_status()['pending_settings'][
+        'dock_sensor_t1_enabled'] is False
+    printer.gcode.run("DD_QUERY_SENSORS")
+    assert "applies after RESTART" in printer.gcode.info[-1]
+    # Restart from the file; the pins stay set in [dragons_den]
+    cfg_opts = dict(cfg['dragons_den'], toolhead_sensor_pin=TH_PIN,
+                    dock_sensor_pin_t0=DOCK_PINS[0],
+                    dock_sensor_pin_t1=DOCK_PINS[1], tool_count=3)
+    printer2 = FakePrinter(str(tmp_path / "printer.cfg"))
+    printer2.add_object('dd_tool T1', dragons_den.load_config_prefix(
+        FakeConfig(printer2, cfg['dd_tool T1'], name='dd_tool T1')))
+    den2 = dragons_den.load_config(FakeConfig(printer2, dict(
+        BASE_OPTIONS, **cfg_opts)))
+    printer2.send_event("klippy:connect")
+    printer2.send_event("klippy:ready")
+    rows = sensor_rows(den2)
+    assert rows['toolhead']['configured'] and not rows['toolhead']['enabled']
+    assert rows['dock_t1']['configured'] and not rows['dock_t1']['enabled']
+    assert rows['dock_t0']['enabled']
+    callbacks = printer2.lookup_object('buttons').callbacks
+    assert TH_PIN not in callbacks and DOCK_PINS[1] not in callbacks
+    assert DOCK_PINS[0] in callbacks
+    assert den2.toolhead_present is None
+    assert den2.get_status()['settings']['dock_sensor_t1_enabled'] is False
+    # and back on
+    printer2.gcode.run("DD_SET_CONFIG DOCK_SENSOR_T1_ENABLED=True")
+    assert read_cfg(nest_path(tmp_path))['dd_tool T1'][
+        'dock_sensor_enabled'] == 'True'
+
+
+def test_dock_switch_in_dragons_den_section(tmp_path):
+    """dock_sensor_t<n>_enabled in [dragons_den] is read too"""
+    printer, den, buttons = make_sensored(
+        tmp_path, docks=(0, 1), dock_sensor_t0_enabled='False')
+    rows = sensor_rows(den)
+    assert not rows['dock_t0']['enabled'] and rows['dock_t1']['enabled']
+    assert DOCK_PINS[0] not in buttons.callbacks
+
+
+def test_sensor_switch_beyond_tool_count(tmp_path):
+    printer, den = make(tmp_path)
+    with pytest.raises(CommandError):
+        printer.gcode.run("DD_SET_CONFIG DOCK_SENSOR_T5_ENABLED=False")
+
+
+@pytest.mark.parametrize('raw, want', [
+    ('FF0000', '#ff0000'), ('"#00ff00"', '#00ff00'), ('abc', '#aabbcc'),
+    ('purple', '#8e24aa'), ('none', None)])
+def test_parse_color(raw, want):
+    assert dragons_den._parse_color(raw) == want
+
+
+@pytest.mark.parametrize('raw', ['', 'ff00', 'zzzzzz', '#12345g'])
+def test_parse_color_rejects(raw):
+    with pytest.raises(ValueError):
+        dragons_den._parse_color(raw)
+
+
+def test_tool_color_saved_and_loaded(tmp_path):
+    printer, den = make_shared(tmp_path, setup=multi_hotend(),
+                               tools=tool_sections())
+    printer.gcode.run("DD_SET_HOTEND TOOL=1 COLOR=e53935")
+    printer.gcode.run("DD_SET_HOTEND TOOL=2 COLOR=blue")
+    assert den.get_status()['tools']['T1']['color'] == '#e53935'
+    text = nest_path(tmp_path).read_text()
+    assert 'color: "#e53935"' in text and 'color: "#1e88e5"' in text
+    cfg = read_cfg(nest_path(tmp_path))
+    assert cfg['dd_tool T1']['color'] == '"#e53935"'
+    assert not den.restart_pending          # colors apply at once
+    printer.gcode.run("DD_SET_CONFIG TOOL_COUNT=3")   # for the restart
+    printer2, den2 = restart_from_file(tmp_path)
+    assert den2.get_status()['tools']['T1']['color'] == '#e53935'
+    assert den2.get_status()['tools']['T2']['color'] == '#1e88e5'
+    assert den2.get_status()['tools']['T0']['color'] is None
+    printer2.gcode.run("DD_SET_HOTEND TOOL=1 COLOR=none")
+    assert den2.tools[1].color is None
+    assert 'color: "#e53935"' not in nest_path(tmp_path).read_text()
+
+
+def test_tool_color_with_hash_is_rejected(tmp_path):
+    """G-code drops everything from "#": say so instead of clearing it"""
+    printer, den = make_shared(tmp_path, setup=multi_hotend(),
+                               tools=tool_sections())
+    printer.gcode.run("DD_SET_HOTEND TOOL=1 COLOR=red")
+    with pytest.raises(CommandError, match="without '#'"):
+        printer.gcode.run("DD_SET_HOTEND TOOL=1 COLOR=#00ff00")
+    assert den.tools[1].color == '#e53935'
+
+
+def test_invalid_color_in_config(tmp_path):
+    printer = FakePrinter(str(tmp_path / "printer.cfg"))
+    with pytest.raises(ConfigError, match="invalid color"):
+        dragons_den.load_config_prefix(FakeConfig(
+            printer, {'color': 'pink-ish'}, name='dd_tool T1'))
+
+
+def test_mainsail_tool_macros(tmp_path):
+    """gcode_macro T<n> objects carry color (bare hex) and active, which
+    Mainsail's dashboard tool buttons read."""
+    printer, den = make_shared(tmp_path, setup=multi_hotend(),
+                               tools=tool_sections())
+    printer.gcode.run("DD_SET_HOTEND TOOL=1 COLOR=8e24aa")
+    m1 = printer.lookup_object('gcode_macro T1')
+    assert m1.get_status() == {'color': '8E24AA', 'active': False}
+    assert printer.lookup_object('gcode_macro T0').get_status()['color'] == ''
+    printer.gcode.run("DD_SET_ACTIVE_TOOL TOOL=1")
+    assert m1.get_status()['active'] is True
+    assert printer.lookup_object('gcode_macro T0').get_status()[
+        'active'] is False
+
+
+def test_mainsail_tool_macros_optional(tmp_path):
+    printer, den = make(tmp_path, mainsail_tool_colors='False')
+    assert printer.lookup_object('gcode_macro T0', None) is None
+    printer, den = make(tmp_path / "b", register_t_commands='False')
+    assert printer.lookup_object('gcode_macro T0', None) is None
+
+
+def test_own_tool_macros_get_color_and_active(tmp_path):
+    """With your own [gcode_macro T<n>] (register_t_commands: False), the
+    variable_color / variable_active you defined are kept up to date."""
+    import types
+    macros = {}
+
+    def setup(printer):
+        for t in range(3):
+            macros[t] = types.SimpleNamespace(
+                variables={'color': '', 'active': False, 'other': 1})
+            printer.add_object('gcode_macro T%d' % (t,), macros[t])
+        multi_hotend()(printer)
+    printer, den = make_shared(tmp_path, setup=setup, tools=tool_sections(),
+                               register_t_commands='False')
+    printer.gcode.run("DD_SET_HOTEND TOOL=2 COLOR=yellow")
+    printer.gcode.run("DD_SET_ACTIVE_TOOL TOOL=2")
+    assert macros[2].variables == {'color': 'FDD835', 'active': True,
+                                   'other': 1}
+    assert macros[0].variables['active'] is False

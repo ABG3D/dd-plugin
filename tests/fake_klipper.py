@@ -224,6 +224,9 @@ class FakeGCode:
     run_script = run_script_from_command
 
     def _dispatch(self, line):
+        # Klipper's extended commands end at "#", "*" or ";"
+        if not re.match(r"^[A-Za-z]\d+(\s|$)", line):
+            line = re.split(r"[#*;]", line, 1)[0]
         parts = shlex.split(line)
         cmd = parts[0].upper()
         params = {}
@@ -556,7 +559,15 @@ class FakePrinter:
         return self.objects['print_stats']
 
     def add_object(self, name, obj):
+        if name in self.objects:
+            raise ConfigError("Printer object '%s' already created" % name)
         self.objects[name] = obj
+
+    def lookup_objects(self, module=None):
+        if module is None:
+            return list(self.objects.items())
+        return [(n, o) for n, o in sorted(self.objects.items())
+                if n == module or n.startswith(module + " ")]
 
     def register_event_handler(self, event, callback):
         self.events.setdefault(event, []).append(callback)

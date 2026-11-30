@@ -59,6 +59,9 @@ def build_printer(tmp, tool_count=3, dock_sensors=True, **options):
     store.update_sections(EXTRA_HOTEND)
     printer = FakePrinter(os.path.join(tmp, "printer.cfg"))
     printer.configfile.config = store.read_sections()
+    printer.add_object('filament_switch_sensor runout', SensorStub(
+        {'filament_detected': True, 'enabled': True}))
+    printer.add_object('probe', SensorStub({'last_query': False}))
     for t in range(1, tool_count):
         printer.add_extruder("extruder%d" % t, stepper=False)
     printer.add_heater_fan("hotend_fan", ("extruder",))
@@ -70,7 +73,8 @@ def build_printer(tmp, tool_count=3, dock_sensors=True, **options):
                 'heater': 'extruder' if t == 0 else 'extruder%d' % t,
                 'fan': 'hotend_fan' if t == 0 else 'hotend_fan%d' % t,
                 'pressure_advance': [0.04, 0.045, 0.05][t % 3],
-                'dock_sensor_pin': "^PG1%d" % (2 + t)}
+                'dock_sensor_pin': "^PG1%d" % (2 + t),
+                'color': COLORS[t % len(COLORS)]}
         printer.add_object(name, dragons_den.load_config_prefix(
             FakeConfig(printer, opts, name=name)))
     base = {'tool_count': tool_count, 'kinematics_type': 'fixed_gantry',
@@ -88,6 +92,18 @@ def build_printer(tmp, tool_count=3, dock_sensors=True, **options):
     printer.gcode.run("G28")
     printer.toolhead.manual_move([150., 120., 10.], 100.)
     return printer, den
+
+
+COLORS = ['#e53935', '#1e88e5', '#43a047', '#8e24aa']
+
+
+class SensorStub:
+    """A filament sensor / probe object: only get_status is read"""
+    def __init__(self, status):
+        self.status = status
+
+    def get_status(self, eventtime=None):
+        return self.status
 
 
 # A third hotend, added to the template's two
@@ -197,6 +213,12 @@ MOCK = """<script>
     return {ok: false, status: 404, json: async () => ({}), text: async () => ''};
   };
   const only = Q.get('only');
+  if (Q.get('drawer')) {
+    const css = document.createElement('style');
+    css.textContent = 'header, main, #drawer-scrim {display:none !important}' +
+      '#drawer {display:block !important; position:static !important; width:100%% !important; box-shadow:none !important}';
+    document.head.appendChild(css);
+  }
   if (only) {
     const css = document.createElement('style');
     css.textContent = 'main > section:not(#' + only + '){display:none !important}' +
@@ -205,7 +227,8 @@ MOCK = """<script>
     document.head.appendChild(css);
   }
   window.addEventListener('load', () => setTimeout(() => {
-    const target = only ? document.getElementById(only) : document.querySelector('main');
+    const target = Q.get('drawer') ? document.getElementById('drawer')
+                 : only ? document.getElementById(only) : document.querySelector('main');
     const r = target.getBoundingClientRect();
     document.documentElement.dataset.shotHeight = Math.ceil(r.bottom + window.scrollY + 12);
   }, 2500));
@@ -218,7 +241,11 @@ SHOTS = [
     ("panel-overview.png", "main", None, "dark", {'header': '1'}),
     ("panel-light.png", "main", "card-indicator", "light", {'header': '1'}),
     ("card-attached-tool.png", "main", "card-indicator", "dark", {}),
+    ("card-sensors.png", "main", "card-sensors", "dark", {}),
     ("card-hotends.png", "main", "card-hotends", "dark", {}),
+    ("card-hardware.png", "main", "card-hardware", "dark", {}),
+    ("dashboard-settings.png", "main", None, "dark",
+     {'drawer': '1', '_width': 520}),
     ("card-tools.png", "main", "card-tools", "dark", {}),
     ("card-docks.png", "main", "card-docks", "dark", {}),
     ("card-offsets.png", "main", "card-offsets", "dark", {}),
@@ -268,21 +295,22 @@ def main(argv=None):
             q = {'state': state, 'theme': theme}
             if card:
                 q['only'] = card
-            q.update(extra)
+            width = extra.get('_width', WIDTH)
+            q.update({k: v for k, v in extra.items() if k != '_width'})
             url = "file://%s?%s" % (page, "&".join(
                 "%s=%s" % kv for kv in q.items()))
-            dom = chrome(binary, ["--window-size=%d,1200" % WIDTH,
+            dom = chrome(binary, ["--window-size=%d,1200" % width,
                                   "--dump-dom", url]).stdout
             marker = 'data-shot-height="'
             if marker not in dom:
                 raise SystemExit("%s: page did not render" % (name,))
             height = int(dom.split(marker, 1)[1].split('"', 1)[0])
             dest = os.path.join(args.out, name)
-            res = chrome(binary, ["--window-size=%d,%d" % (WIDTH, height),
+            res = chrome(binary, ["--window-size=%d,%d" % (width, height),
                                   "--screenshot=%s" % (dest,), url])
             if not os.path.exists(dest):
                 raise SystemExit("%s: %s" % (name, res.stderr))
-            print("%-28s %dx%d" % (name, WIDTH, height))
+            print("%-28s %dx%d" % (name, width, height))
     return 0
 
 

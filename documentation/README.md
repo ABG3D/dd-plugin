@@ -13,6 +13,7 @@ This is the complete guide to the Dragons Den Klipper plugin. The [project READM
 - [Updates through Moonraker](#updates-through-moonraker)
 - [Persistence: `dragons-den/dragonsnest.cfg`](#persistence-dragons-dendragonsnestcfg)
 - [Mainsail panel guide](#mainsail-panel-guide)
+- [Hotend colors](#hotend-colors)
 - [First-run calibration](#first-run-calibration)
 - [Configuration reference](#configuration-reference)
 - [G-code commands](#g-code-commands)
@@ -155,6 +156,7 @@ Pin syntax is the same as for Klipper endstops:
 [dragons_den]
 tool_count: 3
 toolhead_sensor_pin: ^PG11      # hotend seated on the toolhead
+#toolhead_sensor_enabled: True  # False: switch it off, keep the pin
 #dock_sensors_enabled: True     # False: build without dock sensors
 #pause_on_detach: True          # PAUSE when a hotend is lost mid-print
 #detach_gcode:                  # extra G-code run when that happens
@@ -166,10 +168,27 @@ dock_sensor_pin: ^PG12          # T0 seated in its dock
 
 [dd_tool T1]
 dock_sensor_pin: ^PG13
+#dock_sensor_enabled: True      # False: switch this dock's sensor off
 
 [dd_tool T2]
 dock_sensor_pin: ^toolboard:PB5
 ```
+
+**Switching single sensors off.** `toolhead_sensor_enabled: False` (in `[dragons_den]`) or `dock_sensor_enabled: False` (in a `[dd_tool Tn]`) keeps the pin in the file but stops Klipper from reading it, as if it weren't wired. Use it for a broken or unreliable switch. The panel's **Sensors** card does this with one switch per sensor (`DD_SET_CONFIG TOOLHEAD_SENSOR_ENABLED=False`, `DD_SET_CONFIG DOCK_SENSOR_T1_ENABLED=False`); like every pin change, it applies after a Klipper restart. `dock_sensor_t<n>_enabled` in `[dragons_den]` is read too; `DD_SET_CONFIG` writes it into the tool's section.
+
+**Querying.** `DD_QUERY_SENSORS` prints every sensor slot: the toolhead sensor, each dock (`Dock T0`..`Dock Tn`), any `[filament_switch_sensor]` / `[filament_motion_sensor]`, and the probe:
+
+```
+// Dragons Den sensors:
+//   Toolhead Sensor (^PG11): Detected
+//   Dock T0 (^PG12): Detected
+//   Dock T1 (^PG13): Not Detected
+//   Dock T2: not configured
+//   Filament runout: Detected
+//   Probe: Not Detected (last QUERY_PROBE)
+```
+
+`Detected` means triggered (a hotend seated, filament present), `Not Detected` open. A switched-off sensor shows `disabled`, a slot without a pin `not configured`. The probe's state is the one from its last `QUERY_PROBE`; `DD_QUERY_SENSORS PROBE=1` runs one first.
 
 `dock_sensor_pin_t0`..`dock_sensor_pin_t<n>` in `[dragons_den]` still work. A `dock_sensor_pin` in `[dd_tool Tn]` wins, and `DD_SET_CONFIG` moves pins there.
 
@@ -193,7 +212,8 @@ Behaviour:
 `printer.dragons_den` reports:
 - `tool_state`: `attached`, `none`, `detached`, or `unknown` (the sensors can't identify the hotend or contradict the active tool)
 - `detected_tool`
-- `sensors`: `toolhead` and `docks.T0`..`Tn` as `true`/`false`, or `null` when no pin is configured
+- `sensors`: `toolhead` and `docks.T0`..`Tn` as `true`/`false`, or `null` when no pin is configured (or the sensor is switched off)
+- `sensor_list`: every sensor slot as the Sensors card shows it (`name`, `pin`, `configured`, `enabled`, `detected`)
 
 Without sensors, the active tool is whatever the last tool change or `DD_SET_ACTIVE_TOOL` set.
 
@@ -399,9 +419,11 @@ Mainsail runs no custom JavaScript, so the panel is its own page, served by the 
 
 ![Whole panel](images/panel-overview.png)
 
+The default order: **Attached Tool** and **Sensors** side by side on the top row, then Tool Control, Hotends, **Hotend Hardware**, Dock Calibration, Offset Calibration, Settings and Console. The gear in the header changes the order (see [Dashboard settings](#dashboard-settings)). While a wizard or the paper test waits for you, its card is shown first.
+
 ### Header
 
-The **← Mainsail** button, and chips for the Klipper state, the active tool and the homed axes. It follows Mainsail's light theme too:
+The **← Mainsail** button, chips for the Klipper state, the active tool (with its color dot) and the homed axes, and the **gear** that opens the dashboard settings. It follows Mainsail's light theme too:
 
 ![Light theme](images/panel-light.png)
 
@@ -409,17 +431,31 @@ The **← Mainsail** button, and chips for the Klipper state, the active tool an
 
 ![Attached Tool card](images/card-attached-tool.png)
 
-- **Large indicator:** the attached tool (`T0`..`Tn`), `None`, `Detached` (lost during a print) or `Error` (the sensors can't identify the hotend, or contradict the active tool).
+A compact card, top left:
+
+- **Indicator:** the attached tool with its color dot (`● T1`), `None`, `Detached` (lost during a print) or `Error` (the sensors can't identify the hotend, or contradict the active tool).
 - **Heater and fan chips:** the attached hotend's heater with temperature / target, and its heater fan with speed.
-- **Sensor badges:** the toolhead sensor and every dock sensor, shown as `seated`, `empty` or `n/a` (no pin).
+
+The sensor states moved to the Sensors card next to it.
 
 When a hotend is lost during a print, the card turns red and explains how to recover:
 
 ![Hotend detached](images/card-detached.png)
 
-With dock sensors off, a hand-attached hotend can't be identified. The dock badges disappear and **Active Tool Override** appears; pick the tool and press **Set** (`DD_SET_ACTIVE_TOOL`):
+With dock sensors off, a hand-attached hotend can't be identified. **Active Tool Override** appears; pick the tool and press **Set** (`DD_SET_ACTIVE_TOOL`):
 
 ![No dock sensors](images/card-no-dock-sensors.png)
+
+### Sensors
+
+![Sensors card](images/card-sensors.png)
+
+Every sensor slot, top right:
+
+- **Toolhead Sensor**, **T0 dock**..**Tn dock** (with the hotend's color dot), then any filament sensors and the probe. Each row shows the pin and the live state: `Detected` (triggered), `Not Detected` (open), `Disabled`, or `Not Configured` (greyed out: no pin set, so you can see the free slots).
+- **Query Sensors** runs `DD_QUERY_SENSORS`, which prints the same list in the console.
+- **Switches:** one per configured sensor. For the toolhead and dock sensors the switch saves `toolhead_sensor_enabled` / `dock_sensor_enabled` to `dragonsnest.cfg` (`DD_SET_CONFIG`), and applies after a Klipper restart; the card says so while a change is pending. Filament sensor switches use Klipper's `SET_FILAMENT_SENSOR` and apply at once (not saved). The probe has no switch.
+- To add a sensor, set its pin: the toolhead pin in Settings, a dock pin in Hotend Hardware.
 
 ### Wizard
 
@@ -442,22 +478,29 @@ Shown while Klipper's manual probe is active (`DD_PAPER_TEST`, sexball Z). It sh
 
 ![Hotends card](images/card-hotends.png)
 
-- **Table:** one row per hotend with its heater, live temperature / target, heater fan and fan speed. The inputs change the hotend's `heater` and `fan` mapping; **Save** sends `DD_SET_HOTEND TOOL=n HEATER=.. FAN=..`.
-- **Hotend hardware:** pick a hotend to see which sections it uses (here `[extruder1]`, `[heater_fan hotend_fan1]`, `[dd_tool T1]`) and edit:
-  - **Heater & thermistor:** heater pin, `sensor_type`, `sensor_pin`, max power, max temp, `min_extrude_temp`
-  - **PID:** `Kp`, `Ki`, `Kd`, or **PID Tune** at a target temperature (`DD_PID_CALIBRATE`, result saved to the heater section)
-  - **Hotend fan:** fan pin, `heater_temp`, max power
-  - **Tool:** pressure advance, smooth time, dock sensor pin
-- **Save hotend to dragonsnest.cfg** sends only the fields you changed. **Reset** reloads them from the file.
+- **Table:** one row per hotend (with its color dot) with its heater, live temperature / target, heater fan and fan speed. The inputs change the hotend's `heater` and `fan` mapping; **Save** sends `DD_SET_HOTEND TOOL=n HEATER=.. FAN=..`.
 - **Override alert:** a red alert lists `dragonsnest.cfg` values that `printer.cfg` or its `SAVE_CONFIG` block override:
 
 ![Override alert](images/card-conflicts.png)
+
+### Hotend Hardware
+
+![Hotend Hardware card](images/card-hardware.png)
+
+Its own card, placed before Dock Calibration. Pick a hotend to see which sections it uses (here `[extruder1]`, `[heater_fan hotend_fan1]`, `[dd_tool T1]`) and edit:
+
+- **Heater & thermistor:** heater pin, `sensor_type`, `sensor_pin`, max power, max temp, `min_extrude_temp`
+- **PID:** `Kp`, `Ki`, `Kd`, or **PID Tune** at a target temperature (`DD_PID_CALIBRATE`, result saved to the heater section)
+- **Hotend fan:** fan pin, `heater_temp`, max power
+- **Tool:** pressure advance, smooth time, dock sensor pin
+
+**Save hotend to dragonsnest.cfg** sends only the fields you changed (`DD_SET_HOTEND`). **Reset** reloads them from the file.
 
 ### Tool Control & Status
 
 ![Tool Control card](images/card-tools.png)
 
-- **Tool buttons:** `T0`..`Tn` change tool; the active one is highlighted.
+- **Tool buttons:** `● T0`..`● Tn` change tool; the active one is highlighted.
 - **Dock Active Tool** parks the hotend (`DD_SELECT_TOOL TOOL=-1`). **Home All** runs `G28`; **Report Status** runs `DD_STATUS`.
 - **Position:** the live toolhead position.
 - **Table:** for each tool, its dock sensor state, dock coordinates and offset (T0 is the reference).
@@ -496,6 +539,15 @@ Shown while Klipper's manual probe is active (`DD_PAPER_TEST`, sexball Z). It sh
 
 The last G-code commands and responses (Moonraker's G-code store).
 
+### Dashboard settings
+
+The **gear** in the header opens this drawer:
+
+![Dashboard settings](images/dashboard-settings.png)
+
+- **Dashboard layout:** drag the blocks in the list, or use ▲ / ▼, to change the order of the cards. Switch on **Edit Layout** to drag the cards themselves by their title bar on the dashboard. The order is saved in this browser (`localStorage`), so each computer or tablet keeps its own; new cards from a later version are added in their default place. **Reset Default Layout** goes back to the default order.
+- **Hotend colors:** a color picker and quick presets (Red, Green, Black, Purple, Blue, Orange, Yellow, White) for each hotend, and **Clear**. See [Hotend colors](#hotend-colors).
+
 ### Sidebar entry missing
 
 Mainsail builds its sidebar from its own pages plus the links in `.theme/navi.json`. It finds that file through Moonraker's listing of `config/.theme` **when the page loads**, and each link can be switched off in **Settings → Navigation**. There is no `custom.js` hook. Run on the printer:
@@ -511,6 +563,31 @@ It checks every step and prints a fix for each `FAIL`.
 Then reload Mainsail with Ctrl+Shift+R.
 
 Fluidd has no sidebar extension mechanism. Open the panel URL directly, or use the wizards through Klipper's action prompts.
+
+## Hotend colors
+
+Give each hotend the color of the filament it is loaded with. The color shows as a dot before the tool number: `● T0`, `● T1`, ...
+
+- **In the panel:** the attached tool, the header chip, the tool buttons, and the Hotends, Tool Control and Sensors tables.
+- **On Mainsail's dashboard:** the tool buttons in Mainsail's Extruder panel get the same dot, and the active tool is highlighted. Mainsail builds those buttons from `T<n>` commands and reads the dot from `printer["gcode_macro T<n>"].color`, so the plugin publishes a small status object of that name next to each native `T<n>` command (`color`: hex without `#`, `active`: the attached tool). No Mainsail add-on or JavaScript is needed, and it updates within a second of a change. `mainsail_tool_colors: False` turns this off. If you use your own `[gcode_macro T<n>]` (`register_t_commands: False`), add `variable_color: ""` and `variable_active: False` to them and the plugin keeps those variables up to date.
+
+Set a color in the panel (gear → Hotend colors), or with G-code. G-code ends a command at `#`, so write the hex value without it, or use a name:
+
+```
+DD_SET_HOTEND TOOL=1 COLOR=1e88e5
+DD_SET_HOTEND TOOL=2 COLOR=orange
+DD_SET_HOTEND TOOL=2 COLOR=none        ; remove it
+```
+
+Names: `red`, `green`, `black`, `purple`, `blue`, `orange`, `yellow`, `white`. The color is saved in the hotend's section and applies at once, no restart:
+
+```ini
+# EXAMPLE
+[dd_tool T1]
+color: "#1e88e5"
+```
+
+Keep the quotes in the file: Klipper reads ` #` (a space, then `#`) as the start of a comment.
 
 ## First-run calibration
 
@@ -590,6 +667,7 @@ Every nozzle tests the same bed spot, because the tool's XY offset is applied wh
 | `temp_tolerance` | `2` | °C below target that counts as reached |
 | `redirect_temp_commands` | `True` | Send `M104` / `M109` to the active hotend's heater (only when a hotend has its own heater) |
 | `register_t_commands` | `True` | Register `T0`..`Tn` |
+| `mainsail_tool_colors` | `True` | Publish `gcode_macro T<n>` `color` / `active` for Mainsail's dashboard tool buttons (see [Hotend colors](#hotend-colors)) |
 | `firmware_restart_on_update` | `True` | `FIRMWARE_RESTART` once after the plugin was updated (see [Updates](#updates-through-moonraker)) |
 | `ball_od` | (none) | sexball: ball diameter from calipers (required for sexball) |
 | `ball_center` | (none) | sexball: estimated center `x, y` (ball on the bed) or `x, y, z` |
@@ -603,6 +681,8 @@ Every nozzle tests the same bed spot, because the tool's XY offset is applied wh
 | `camera_circle_px` | `60` | usb_camera: default focus circle radius (stream pixels) |
 | `paper_test_point` | bed center | Bed spot `x, y` for `DD_PAPER_TEST` |
 | `toolhead_sensor_pin` | (none) | Switch that is triggered while a hotend is seated on the toolhead |
+| `toolhead_sensor_enabled` | `True` | `False` keeps the pin but doesn't read the toolhead sensor |
+| `dock_sensor_t0_enabled` .. `t<n-1>` | `True` | Older place for a dock's switch; `dock_sensor_enabled` in `[dd_tool Tn]` wins |
 | `dock_sensor_pin_t0` .. `t<n-1>` | (none) | Older place for the dock sensor pins; `dock_sensor_pin` in `[dd_tool Tn]` wins |
 | `dock_sensors_enabled` | `True` | `False` ignores all dock sensor pins (not registered, not required) |
 | `pause_on_detach` | `True` | `PAUSE` when the toolhead loses its hotend during a print |
@@ -619,6 +699,8 @@ Every nozzle tests the same bed spot, because the tool's XY offset is applied wh
 | `heater` | T0: `extruder`; Tn: `extruder<n>`, else `hotend_t<n>`, else the shared extruder's heater | Heater of this hotend |
 | `fan` | `hotend_fan` (T0) / `hotend_fan<n>` when defined | `[heater_fan <name>]` of this hotend; must watch its heater |
 | `dock_sensor_pin` | (none) | Switch triggered while this hotend sits in its dock |
+| `dock_sensor_enabled` | `True` | `False` keeps the pin but doesn't read this dock's sensor |
+| `color` | (none) | Hotend color, `"#rrggbb"` (quoted), shown as a dot before the tool number |
 | `dock_x` / `dock_y` / `dock_z` | (written) | Dock entry point, written by `DD_CALIBRATE_DOCKS` (`dock_z` on a floating gantry only) |
 | `offset_x` / `offset_y` / `offset_z` | (written) | XYZ offset from T0 (0 for T0) |
 | `pressure_advance` / `pressure_advance_smooth_time` | shared extruder's values | Applied with `SET_PRESSURE_ADVANCE` on pickup (`smooth_time` is the older name) |
@@ -638,17 +720,18 @@ Every nozzle tests the same bed spot, because the tool's XY offset is applied wh
 | `DD_CALIBRATE_OFFSETS [TOOL=n]` | Offset calibration wizard |
 | `DD_PAPER_TEST [TOOL=n]` | Z-only offset by manual paper test (T0 first) |
 | `DD_CAMERA_SAVE` | Save during usb_camera calibration |
-| `DD_SET_CONFIG [OPTION=value ...]` | Write `[dragons_den]` options to `dragonsnest.cfg` (restart to apply), e.g. `DD_SET_CONFIG PROBE_TYPE=eddy EDDY_XY_TARGET=120,130` or `DD_SET_CONFIG DOCK_SENSORS_ENABLED=False DOCK_SENSOR_PIN_T0=none`. `=none` unsets an optional value |
-| `DD_SET_HOTEND TOOL=n [...]` | Change a hotend and save it to its sections. Parameters: `HEATER`, `FAN`, `DOCK_SENSOR_PIN`, `PRESSURE_ADVANCE`, `PRESSURE_ADVANCE_SMOOTH_TIME`, `RETRACT_LENGTH`, `RETRACT_SPEED`, `UNRETRACT_EXTRA_LENGTH`, `UNRETRACT_SPEED`, `STANDBY_TEMP`, `HEATER_PIN`, `SENSOR_TYPE`, `SENSOR_PIN`, `MIN_TEMP`, `MAX_TEMP`, `MAX_POWER`, `MIN_EXTRUDE_TEMP`, `CONTROL`, `PID_KP`, `PID_KI`, `PID_KD`, `NOZZLE_DIAMETER`, `FILAMENT_DIAMETER`, `FAN_PIN`, `FAN_MAX_POWER`, `FAN_HEATER_TEMP`. Quote values with spaces: `SENSOR_TYPE="Generic 3950"`. `DD_SET_TOOL_PARAMS` is the older name |
+| `DD_SET_CONFIG [OPTION=value ...]` | Write `[dragons_den]` options to `dragonsnest.cfg` (restart to apply), e.g. `DD_SET_CONFIG PROBE_TYPE=eddy EDDY_XY_TARGET=120,130` or `DD_SET_CONFIG DOCK_SENSORS_ENABLED=False DOCK_SENSOR_PIN_T0=none`. Single sensors: `TOOLHEAD_SENSOR_ENABLED`, `DOCK_SENSOR_T<n>_ENABLED`. `=none` unsets an optional value |
+| `DD_QUERY_SENSORS [PROBE=1]` | Print every sensor slot: toolhead, docks, filament sensors, probe, as `Detected` / `Not Detected` / `disabled` / `not configured` |
+| `DD_SET_HOTEND TOOL=n [...]` | Change a hotend and save it to its sections. Parameters: `COLOR` (hex without `#`, a name, or `none`), `HEATER`, `FAN`, `DOCK_SENSOR_PIN`, `PRESSURE_ADVANCE`, `PRESSURE_ADVANCE_SMOOTH_TIME`, `RETRACT_LENGTH`, `RETRACT_SPEED`, `UNRETRACT_EXTRA_LENGTH`, `UNRETRACT_SPEED`, `STANDBY_TEMP`, `HEATER_PIN`, `SENSOR_TYPE`, `SENSOR_PIN`, `MIN_TEMP`, `MAX_TEMP`, `MAX_POWER`, `MIN_EXTRUDE_TEMP`, `CONTROL`, `PID_KP`, `PID_KI`, `PID_KD`, `NOZZLE_DIAMETER`, `FILAMENT_DIAMETER`, `FAN_PIN`, `FAN_MAX_POWER`, `FAN_HEATER_TEMP`. Quote values with spaces: `SENSOR_TYPE="Generic 3950"`. `DD_SET_TOOL_PARAMS` is the older name |
 | `DD_PID_CALIBRATE TOOL=n TARGET=t` | `PID_CALIBRATE` the hotend's heater and save the result to its heater section |
 | `DD_JOG [X=] [Y=] [Z=]` / `DD_JOG_STEP STEP=` | Wizard jogging |
 | `DD_STATUS` | Print docks, offsets, active tool, sensor states, the config file and any overridden values |
 | `DD_ABORT` | Close the running wizard |
 
 The plugin's state is available to macros as `printer.dragons_den`. It includes:
-- `active_tool`, `tool_state`, `sensors`, `docks`, `offsets`
+- `active_tool`, `tool_state`, `sensors`, `sensor_list`, `docks`, `offsets`
 - `shared_extruder`
-- `tools.Tn`: each hotend's heater, fan, temperatures, tuning and hardware values
+- `tools.Tn`: each hotend's heater, fan, color, temperatures, tuning and hardware values
 - `config_conflicts`, `wizard`, ...
 
 **Renamed:** all commands used to start with `DRAGONS_`. Replace `DRAGONS_` with `DD_` in your macros; `DRAGONS_SAVE_SETTINGS` is now `DD_SET_CONFIG`.
@@ -700,6 +783,8 @@ Errors appear in the console prefixed with `Dragons Den:`. Klipper config errors
 | `max_power must be <= 1` | Value out of range | 0 < max_power ≤ 1 |
 | `new heater [extruder2] needs SENSOR_TYPE, SENSOR_PIN` | Creating a hotend without all heater pins | Pass `HEATER_PIN`, `SENSOR_TYPE`, `SENSOR_PIN` |
 | `new [heater_fan hotend_fan2] needs FAN_PIN` | Creating a fan without a pin | Pass `FAN_PIN` |
+| `empty color: write it without '#' (COLOR=ff0000) ...` | `COLOR=#ff0000`: G-code drops everything from `#` on | `COLOR=ff0000` or a name |
+| `invalid color 'x' (expected #RRGGBB or one of ...)` | Not a hex color or known name (also at startup, for `color:` in the file) | `COLOR=1e88e5`; in the file `color: "#1e88e5"` |
 | `PID_CALIBRATE gave no result for [extruder1]` | PID calibration was aborted or failed | Run it again; check heater wiring |
 | Panel / `DD_STATUS`: `[extruder1] pid_kp: dragonsnest.cfg has 22.2 but Klipper runs 30.0 ...` | `printer.cfg` or its `SAVE_CONFIG` block sets the option again | Delete it from `printer.cfg` / the `#*#` block, `RESTART` |
 
@@ -713,6 +798,11 @@ Errors appear in the console prefixed with `Dragons Den:`. Klipper config errors
 | Panel shows *dragons_den not loaded* | `[include dragons-den/dragonsnest.cfg]` missing from `printer.cfg`, or Klipper failed to start (check `klippy.log`) |
 | A saved setting reverts after a restart | It is set again in `printer.cfg`; see the panel's override alert |
 | Camera view is black | Check `camera_url` (crowsnest stream) |
+| A sensor shows `Not Configured` | No pin set: toolhead pin in Settings, dock pin in Hotend Hardware (`DOCK_SENSOR_PIN`) |
+| A sensor switch flips back / no effect | Toolhead and dock switches apply after a Klipper restart (the Sensors card says so while pending) |
+| A sensor reads the wrong way round (`Detected` with no hotend) | Add or remove `!` on its pin |
+| No color dots on Mainsail's tool buttons | Set colors first (gear → Hotend colors); reload Mainsail. Your own `T<n>` macros need `variable_color`; check `mainsail_tool_colors` isn't `False` |
+| The dashboard order is lost | It is kept per browser; clearing site data resets it. **Reset Default Layout** restores the default |
 
 ### Updates
 

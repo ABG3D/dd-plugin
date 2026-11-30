@@ -33,8 +33,9 @@ def user_section(path):
 def test_status_exposes_settings(tmp_path):
     _, den = make(tmp_path, front_dock_max_y=40)
     s = den.get_status()['settings']
-    assert set(s) == set(dragons_den.SETTINGS) | {'dock_sensor_pin_t0',
-                                                 'dock_sensor_pin_t1'}
+    assert set(s) == set(dragons_den.SETTINGS) | {
+        'dock_sensor_pin_t0', 'dock_sensor_pin_t1',
+        'dock_sensor_t0_enabled', 'dock_sensor_t1_enabled'}
     assert s['dock_sensors_enabled'] is True
     assert s['toolhead_sensor_pin'] is None
     assert {k: s[k] for k in ('tool_count', 'kinematics_type', 'probe_type',
@@ -459,7 +460,7 @@ def test_panel_page_has_all_controls():
         "DD_CAMERA_SAVE", "[0.01, 0.05, 0.1, 1.0]",
         "DD_SELECT_TOOL TOOL=-1", "Dock Active Tool",
         "/printer/objects/query?dragons_den", "href=\"/\"",
-        "tool-indicator", "sensor-badges", "Detached", "tool_state",
+        "tool-indicator", "sensor_list", "Detached", "tool_state",
         "mainsail&key=uiSettings", "--v-theme-primary", "v-card", "v-btn",
         "/server/files/config/.theme/custom.css",
         "Enable Dock Sensors", "DOCK_SENSORS_ENABLED=", "dock_sensor_pin_t",
@@ -484,7 +485,8 @@ def test_panel_settings_match_module():
                              "dragons_den_panel.html")).read()
     form = html[html.index('<form id="settings"'):html.index('</form>')]
     names = set(re.findall(r'name="([a-z_]+)"', form))
-    assert names == set(dragons_den.SETTINGS)
+    # toolhead_sensor_enabled is switched in the Sensors card
+    assert names | {'toolhead_sensor_enabled'} == set(dragons_den.SETTINGS)
     groups = {}
     for probe, body in re.findall(
             r'<div data-probe="([a-z_]+)">(.*?)\n        </div>', form, re.S):
@@ -514,3 +516,31 @@ def test_panel_hardware_fields_are_hotend_params():
     known |= set(p for p, _, _ in dragons_den.TOOL_FLOATS)
     known.add('DOCK_SENSOR_PIN')
     assert fields and fields <= known
+
+
+def test_panel_dashboard_blocks_and_settings():
+    """Top row Attached Tool + Sensors, Hotend Hardware before Dock
+    Calibration, the gear drawer with layout editor and hotend colors."""
+    import re
+    html = open(os.path.join(ROOT, "moonraker",
+                             "dragons_den_panel.html")).read()
+    for needle in ['data-block="Attached Tool"', 'data-block="Sensors"',
+                   'data-block="Hotend Hardware"',
+                   'data-block="Dock Calibration"',
+                   'data-block="Offset Calibration"',
+                   'data-block="Tool Control"', 'data-gcode="DD_QUERY_SENSORS"',
+                   "Not Configured", "Not Detected", "SET_FILAMENT_SENSOR",
+                   'id="settings-btn"', 'id="edit-layout"', "Reset Default Layout",
+                   "localStorage", "dragons_den.layout", "COLOR=",
+                   "type: 'color'", "Purple", "dd-dot"]:
+        assert needle in html, needle
+    m = re.search(r"DEFAULT_LAYOUT = \[([^\]]*)\]", html)
+    order = re.findall(r"'(card-[a-z]+)'", m.group(1))
+    assert order[:2] == ['card-indicator', 'card-sensors']
+    assert order.index('card-hardware') + 1 == order.index('card-docks')
+    for card in order:
+        assert 'id="%s"' % (card,) in html
+    # the compact indicator is not a full-width card any more
+    assert 'class="v-card" id="card-indicator"' in html
+    # colors go out as bare hex: G-code ends a command at "#"
+    assert "hex.replace('#', '')" in html

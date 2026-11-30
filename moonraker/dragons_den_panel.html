@@ -69,7 +69,7 @@
   .v-btn.bg-error { background: rgb(var(--v-theme-error)); color: #fff; }
   .v-btn.v-btn--active { box-shadow: 0 0 0 2px rgb(var(--v-theme-primary)); }
   .subhead { font-size: 14px; font-weight: 500; margin: 16px 0 4px; }
-  .hw-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
+  .hw-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
   .hw-grid fieldset { border: 1px solid rgba(var(--v-theme-on-surface), var(--v-border-opacity)); border-radius: 4px; margin: 0; padding: 6px 10px; }
   .hw-grid legend { font-size: 12px; opacity: .7; padding: 0 4px; }
   .hw-grid label { display: block; font-size: 12px; margin: 4px 0; }
@@ -113,12 +113,48 @@
   .tool-indicator.state-attached .big { color: rgb(var(--v-theme-success)); }
   .tool-indicator.state-detached .big, .tool-indicator.state-unknown .big { color: rgb(var(--v-theme-error)); }
   .tool-indicator.state-none .big { color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity)); }
+  /* Compact attached tool card */
+  #card-indicator .tool-indicator { gap: 12px; align-items: flex-start; }
+  #card-indicator .big { font-size: 32px; min-width: 0; }
+  #card-indicator .big .dd-icon { width: 28px; height: 28px; }
+  /* Hotend color dot: "● T1" */
+  .dd-dot { display: inline-block; width: .8em; height: .8em; border-radius: 50%; flex: none; vertical-align: -.05em;
+            margin-right: .3em; border: 1px solid rgba(var(--v-theme-on-surface), .45); }
+  .dd-dot.unset { background: transparent; border-style: dashed; }
+  .big .dd-dot { width: 22px; height: 22px; margin-right: 0; }
+  /* Sensors card */
+  .sensor-list td { padding: 5px 6px; }
+  .sensor-list tr.off td { opacity: .45; }
+  .sensor-list .pin { font-size: 11px; opacity: .6; margin-left: 4px; }
+  .sensor-list td.sw { width: 52px; text-align: right; }
+  /* Header gear + settings drawer */
+  .v-btn.icon { padding: 6px; border-radius: 50%; box-shadow: none; background: transparent; }
+  .v-btn.icon .dd-icon { width: 22px; height: 22px; }
+  #drawer-scrim { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 4; }
+  #drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(380px, 100%); z-index: 5; overflow: auto;
+            background: rgb(var(--v-theme-surface)); box-shadow: -4px 0 16px rgba(0,0,0,.4); }
+  #drawer .v-card-text { padding: 12px 16px; }
+  .layout-list { list-style: none; margin: 8px 0; padding: 0; }
+  .layout-list li { display: flex; align-items: center; gap: 6px; padding: 4px 6px; margin: 4px 0; border-radius: 4px;
+                    background: rgba(var(--v-theme-on-surface), .06); cursor: grab; }
+  .layout-list li span.name { flex: 1; }
+  .layout-list li .v-btn { padding: 2px 8px; }
+  .layout-list li.drag-over, .v-card.drag-over { box-shadow: 0 0 0 2px rgb(var(--v-theme-primary)); }
+  .color-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
+  .color-row .tool { width: 40px; font-weight: 500; display: flex; align-items: center; }
+  .color-row input[type=color] { width: 36px; height: 28px; padding: 0; border: 0; background: none; }
+  .swatch { width: 20px; height: 20px; border-radius: 50%; cursor: pointer; padding: 0;
+            border: 1px solid rgba(var(--v-theme-on-surface), .45); }
+  /* Edit Layout mode: cards are dragged by their title bar */
+  main.editing > .v-card[data-block] { outline: 1px dashed rgba(var(--v-theme-primary), .8); }
+  main.editing > .v-card[data-block] > .v-card-title { cursor: grab; background: rgba(var(--v-theme-primary), .15); }
+  main.editing > .v-card[data-block] > .v-card-title::after { content: '⠿ drag'; margin-left: auto; font-size: 12px; opacity: .7; }
 </style>
 <!-- The user's Mainsail theme overrides apply here too -->
 <link rel="stylesheet" href="/server/files/config/.theme/custom.css">
 </head>
 <body>
-<svg style="display:none"><symbol id="dd-nozzle" viewBox="0 0 24 24"><path d="M7,2H17V8H19V13H16.5L13,17H11L7.5,13H5V8H7V2M10,22H2V20H10A1,1 0 0,0 11,19V18H13V19A3,3 0 0,1 10,22Z"/></symbol></svg>
+<svg style="display:none"><symbol id="dd-nozzle" viewBox="0 0 24 24"><path d="M7,2H17V8H19V13H16.5L13,17H11L7.5,13H5V8H7V2M10,22H2V20H10A1,1 0 0,0 11,19V18H13V19A3,3 0 0,1 10,22Z"/></symbol><symbol id="dd-gear" viewBox="0 0 24 24"><path d="M12,15.5A3.5,3.5 0 0,1 8.5,12A3.5,3.5 0 0,1 12,8.5A3.5,3.5 0 0,1 15.5,12A3.5,3.5 0 0,1 12,15.5M19.43,12.97C19.47,12.65 19.5,12.33 19.5,12C19.5,11.67 19.47,11.34 19.43,11L21.54,9.37C21.73,9.22 21.78,8.95 21.66,8.73L19.66,5.27C19.54,5.05 19.27,4.96 19.05,5.05L16.56,6.05C16.04,5.66 15.5,5.32 14.87,5.07L14.5,2.42C14.46,2.18 14.25,2 14,2H10C9.75,2 9.54,2.18 9.5,2.42L9.13,5.07C8.5,5.32 7.96,5.66 7.44,6.05L4.95,5.05C4.73,4.96 4.46,5.05 4.34,5.27L2.34,8.73C2.21,8.95 2.27,9.22 2.46,9.37L4.57,11C4.53,11.34 4.5,11.67 4.5,12C4.5,12.33 4.53,12.65 4.57,12.97L2.46,14.63C2.27,14.78 2.21,15.05 2.34,15.27L4.34,18.73C4.46,18.95 4.73,19.03 4.95,18.95L7.44,17.94C7.96,18.34 8.5,18.68 9.13,18.93L9.5,21.58C9.54,21.82 9.75,22 10,22H14C14.25,22 14.46,21.82 14.5,21.58L14.87,18.93C15.5,18.67 16.04,18.34 16.56,17.94L19.05,18.95C19.27,19.03 19.54,18.95 19.66,18.73L21.66,15.27C21.78,15.05 21.73,14.78 21.54,14.63L19.43,12.97Z"/></symbol></svg>
 <header class="v-app-bar">
   <a class="v-btn v-btn--outlined" href="/">&larr; Mainsail</a>
   <h1><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Dragons Den</h1>
@@ -128,11 +164,31 @@
     <span class="v-chip" id="chip-homed">Homed: ?</span>
     <span class="v-chip text-primary hidden" id="chip-busy">Running…</span>
   </div>
+  <button class="v-btn icon" id="settings-btn" title="Dashboard settings" aria-label="Dashboard settings">
+    <svg class="dd-icon"><use href="#dd-gear"/></svg></button>
 </header>
 
+<!-- Dashboard settings: layout order (this browser) and hotend colors (dragonsnest.cfg) -->
+<div id="drawer-scrim" class="hidden"></div>
+<aside id="drawer" class="hidden" aria-label="Dashboard settings">
+  <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-gear"/></svg>Dashboard Settings
+    <button class="v-btn icon" id="drawer-close" style="margin-left:auto" aria-label="Close">✕</button></h2>
+  <div class="v-card-text">
+    <div class="subhead" style="margin-top:0">Dashboard layout</div>
+    <label class="field">Edit Layout <input type="checkbox" class="v-switch" id="edit-layout"></label>
+    <div class="hint">Drag the blocks here, or drag the cards by their title bar while Edit Layout is on. The order is kept in this browser.</div>
+    <ol class="layout-list" id="layout-list"></ol>
+    <button class="v-btn" id="layout-reset">Reset Default Layout</button>
+    <div class="subhead">Hotend colors</div>
+    <div class="hint">The dot shown before each tool, here and on Mainsail's dashboard tool buttons. Saved as <code>color:</code> in each <code>[dd_tool Tn]</code> section.</div>
+    <div id="color-rows"></div>
+  </div>
+</aside>
+
 <main>
-  <!-- Live attached tool and sensor states -->
-  <section class="v-card wide" id="card-indicator">
+  <!-- Wizard prompt / manual probe: always first while active (moved here by the layout code) -->
+  <!-- Live attached tool (compact, top row left) -->
+  <section class="v-card" id="card-indicator" data-block="Attached Tool">
     <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Attached Tool</h2>
     <div class="v-card-text">
       <div class="tool-indicator state-none" id="tool-indicator">
@@ -140,7 +196,6 @@
         <div>
           <div id="tool-desc">Waiting for Klipper…</div>
           <div class="row" id="active-hotend"></div>
-          <div class="row" id="sensor-badges"></div>
           <!-- Without dock sensors a hand swap cannot be identified: set it here -->
           <div class="row hidden" id="override-row">
             <span class="hint">Active Tool Override:</span>
@@ -153,8 +208,18 @@
     </div>
   </section>
 
+  <!-- Every sensor slot: live state, query, enable / disable (top row right) -->
+  <section class="v-card" id="card-sensors" data-block="Sensors">
+    <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Sensors
+      <button class="v-btn bg-primary" data-gcode="DD_QUERY_SENSORS" style="margin-left:auto">Query Sensors</button></h2>
+    <div class="v-card-text">
+      <table class="sensor-list"><tbody id="sensor-table"></tbody></table>
+      <div class="hint" id="sensor-hint">Detected = triggered (hotend seated / filament present). Switching a Dragons Den sensor saves it to dragonsnest.cfg; it applies after a Klipper restart.</div>
+    </div>
+  </section>
+
   <!-- Per-hotend heater / fan: live state and [dragons_den Tn] mapping -->
-  <section class="v-card wide" id="card-hotends">
+  <section class="v-card wide" id="card-hotends" data-block="Hotends">
     <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Hotends</h2>
     <div class="v-card-text">
       <div class="hint" id="shared-extruder">All hotends share one extruder.</div>
@@ -166,9 +231,14 @@
       <datalist id="fan-list"></datalist>
       <div class="hint">Saves to <code>[dd_tool Tn]</code> in dragons-den/dragonsnest.cfg with DD_SET_HOTEND and applies at once. Heaters are <code>[extruder]</code> (T0) and the heater-only <code>[extruderN]</code> sections; fans are <code>[heater_fan …]</code> sections.</div>
       <div class="v-alert error hidden" id="conflict-alert"></div>
+    </div>
+  </section>
 
-      <h3 class="subhead">Hotend hardware</h3>
-      <div class="row">
+  <!-- Per-hotend hardware: heater, thermistor, PID, fan, pressure advance -->
+  <section class="v-card" id="card-hardware" data-block="Hotend Hardware">
+    <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Hotend Hardware</h2>
+    <div class="v-card-text">
+      <div class="row" style="margin-top:0">
         <span class="hint">Hotend:</span>
         <select id="hw-tool" style="width:auto"></select>
         <span class="hint" id="hw-sections"></span>
@@ -205,7 +275,8 @@
       <div class="row">
         <button class="v-btn bg-primary" id="hw-save">Save hotend to dragonsnest.cfg</button>
         <button class="v-btn" id="hw-reset">Reset</button>
-        <span class="hint">Pins, thermistor, PID and fan apply after a Klipper restart; pressure advance at once.</span>
+      </div>
+      <div class="hint">Pins, thermistor, PID and fan apply after a Klipper restart; pressure advance at once.
       </div>
     </div>
   </section>
@@ -234,7 +305,7 @@
     </div>
   </section>
 
-  <section class="v-card" id="card-tools">
+  <section class="v-card" id="card-tools" data-block="Tool Control">
     <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Tool Control &amp; Status</h2>
     <div class="v-card-text">
       <div class="v-alert hidden" id="restart-banner">
@@ -260,7 +331,7 @@
     </div>
   </section>
 
-  <section class="v-card" id="card-docks">
+  <section class="v-card" id="card-docks" data-block="Dock Calibration">
     <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Dock Calibration</h2>
     <div class="v-card-text">
       <div class="hint">Docks are on the front dock bar (low Y). The toolhead enters a dock moving &minus;Y and
@@ -274,7 +345,7 @@
     </div>
   </section>
 
-  <section class="v-card" id="card-offsets">
+  <section class="v-card" id="card-offsets" data-block="Offset Calibration">
     <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Offset Calibration</h2>
     <div class="v-card-text">
       <div class="row">
@@ -320,7 +391,7 @@
     </div>
   </section>
 
-  <section class="v-card" id="card-settings">
+  <section class="v-card" id="card-settings" data-block="Settings">
     <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Settings &amp; Persistence</h2>
     <div class="v-card-text">
       <form id="settings" novalidate>
@@ -367,7 +438,7 @@
     </div>
   </section>
 
-  <section class="v-card wide">
+  <section class="v-card wide" id="card-console" data-block="Console">
     <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Console</h2>
     <div class="v-card-text"><div id="console"></div></div>
   </section>
@@ -498,6 +569,15 @@
     } catch (e) {}
   }
 
+  // ---- Hotend colors ----
+  function toolColor(i) { const t = ((st && st.dragons_den || {}).tools || {})['T' + i]; return t && t.color || null; }
+  function dot(color) {
+    const d = el('span', { className: 'dd-dot' + (color ? '' : ' unset') });
+    if (color) d.style.background = color;
+    return d;
+  }
+  function toolLabel(i, suffix) { return el('span', {}, [dot(toolColor(i)), 'T' + i + (suffix || '')]); }
+
   function fmt(v) { return v === null || v === undefined ? '–' : Number(v).toFixed(3); }
   function sensorText(v) { return v === null || v === undefined ? 'n/a' : (v ? 'seated' : 'empty'); }
   function sensorClass(v) { return 'v-chip' + (v === null || v === undefined ? '' : (v ? ' text-success' : ' text-warning')); }
@@ -508,7 +588,9 @@
     const docksOn = (dd.settings || {}).dock_sensors_enabled !== false;
     const big = { attached: 'T' + active, none: 'None', detached: 'Detached', unknown: 'Error' }[state] || '?';
     $('tool-indicator').className = 'tool-indicator state-' + state;
-    $('tool-big').textContent = big;
+    const tb = $('tool-big'); tb.innerHTML = '';
+    if (active >= 0 && state !== 'none') tb.appendChild(dot(toolColor(active)));
+    tb.appendChild(document.createTextNode(big));
     const desc = {
       attached: 'T' + active + ' is attached to the toolhead.',
       none: 'No tool is attached.',
@@ -516,13 +598,7 @@
       unknown: docksOn ? 'The sensors disagree with the active tool (' + (active >= 0 ? 'T' + active : 'none') + ').'
                        : 'A hotend is on the toolhead but the active tool is none: pick it with Active Tool Override.',
     }[state] || '';
-    $('tool-desc').textContent = desc + (sensors.toolhead === null ? ' No toolhead sensor configured.' : '');
-    const badges = $('sensor-badges'); badges.innerHTML = '';
-    badges.appendChild(el('span', { className: sensorClass(sensors.toolhead), textContent: 'Toolhead: ' + sensorText(sensors.toolhead) }));
-    for (let i = 0; docksOn && i < dd.tool_count; i++) {
-      const v = (sensors.docks || {})['T' + i];
-      badges.appendChild(el('span', { className: sensorClass(v), textContent: 'T' + i + ' dock: ' + sensorText(v) }));
-    }
+    $('tool-desc').textContent = desc + (sensors.toolhead === null ? ' No toolhead sensor.' : '');
     const alert = $('detach-alert');
     alert.classList.toggle('hidden', state !== 'detached' && state !== 'unknown');
     alert.textContent = state === 'detached'
@@ -536,6 +612,43 @@
       ah.appendChild(el('span', { className: 'v-chip text-primary', textContent: h.heater + ' ' + tempText(h) }));
       ah.appendChild(el('span', { className: fanClass(h), textContent: fanText(h) }));
     }
+  }
+
+  // ---- Sensors card ----
+  function renderSensors(dd) {
+    const list = dd.sensor_list || [], s = Object.assign({}, dd.settings || {}), pend = dd.pending_settings || {};
+    const sig = JSON.stringify([list, pend, s.dock_sensors_enabled, (dd.tools ? Object.values(dd.tools).map(t => t.color) : [])]);
+    if (renderSensors.sig === sig) return;
+    renderSensors.sig = sig;
+    const tbody = $('sensor-table'); tbody.innerHTML = '';
+    let pendingAny = false;
+    for (const x of list) {
+      let chip, cls = 'v-chip';
+      if (!x.configured) chip = 'Not Configured';
+      else if (!x.enabled) chip = x.kind === 'dock' && s.dock_sensors_enabled === false ? 'Disabled (all docks)' : 'Disabled';
+      else if (x.detected === null || x.detected === undefined) chip = 'Unknown';
+      else { chip = x.detected ? 'Detected' : 'Not Detected'; cls += x.detected ? ' text-success' : ' text-warning'; }
+      if (x.kind === 'probe' && x.configured) chip += ' (last query)';
+      const name = el('td', {}, [x.kind === 'dock' ? toolLabel(x.tool, ' dock') : x.name]);
+      if (x.pin) name.appendChild(el('span', { className: 'pin', textContent: x.pin }));
+      const sw = el('td', { className: 'sw' });
+      if (x.setting || x.kind === 'filament') {
+        const running = x.setting ? s[x.setting] !== false : x.enabled;
+        const want = x.setting && x.setting in pend ? pend[x.setting] !== false : running;
+        if (x.setting && want !== running) pendingAny = true;
+        const t = el('input', { type: 'checkbox', className: 'v-switch', checked: want, disabled: !x.configured,
+                                title: x.configured ? 'Enable / disable ' + x.name : 'Not configured: set its pin first' });
+        t.setAttribute('aria-label', 'Enable ' + x.name);
+        t.onchange = () => gcode(x.setting
+          ? 'DD_SET_CONFIG ' + x.setting.toUpperCase() + '=' + (t.checked ? 'True' : 'False')
+          : 'SET_FILAMENT_SENSOR SENSOR=' + x.sensor + ' ENABLE=' + (t.checked ? 1 : 0));
+        sw.appendChild(t);
+      }
+      tbody.appendChild(el('tr', { className: x.configured ? '' : 'off', dataset: { sensor: x.id } }, [
+        name, el('td', {}, [el('span', { className: cls, textContent: chip })]), sw]));
+    }
+    $('sensor-hint').textContent = (pendingAny ? 'Sensor switches changed: restart Klipper to apply them. ' : '') +
+      'Detected = triggered (hotend seated, filament present). Dragons Den sensor switches are saved to dragonsnest.cfg and apply after a Klipper restart; filament sensors switch at once.';
   }
 
   function num1(v) { return v === null || v === undefined ? '–' : Number(v).toFixed(1); }
@@ -581,7 +694,8 @@
         ]);
         tbody.appendChild(row);
       }
-      row.querySelector('.hotend-tool').textContent = 'T' + i + (i === active ? ' ●' : '');
+      const tc = row.querySelector('.hotend-tool'); tc.innerHTML = '';
+      tc.appendChild(toolLabel(i, i === active ? ' (active)' : ''));
       row.querySelector('.hotend-heater-name').textContent = h.heater || '–';
       row.querySelector('.hotend-temp').textContent = tempText(h);
       const fs = row.querySelector('.hotend-fan-state'); fs.innerHTML = '';
@@ -654,6 +768,8 @@
     const n = dd.tool_count, active = dd.active_tool, state = dd.tool_state || 'none';
     $('chip-tool').lastChild.textContent = 'Tool: ' + (state === 'detached' ? 'Detached' : state === 'unknown' ? 'Error'
                                                        : active >= 0 ? 'T' + active : 'None');
+    const cd = $('chip-tool').querySelector('.dd-dot'); if (cd) cd.remove();
+    if (active >= 0 && toolColor(active)) $('chip-tool').insertBefore(dot(toolColor(active)), $('chip-tool').lastChild);
     $('chip-tool').className = 'v-chip ' + (state === 'detached' || state === 'unknown' ? 'text-error' : active >= 0 ? 'text-success' : '');
     $('chip-homed').textContent = 'Homed: ' + (th.homed_axes || 'no');
     $('chip-homed').className = 'v-chip ' + (th.homed_axes === 'xyz' ? 'text-success' : '');
@@ -667,7 +783,9 @@
       (s.front_dock_max_y === null || s.front_dock_max_y === undefined ? '< middle of Y travel' : '≤ ' + s.front_dock_max_y) +
       ' · clearance +' + s.clear_y_dist + ' mm';
     renderIndicator(dd);
+    renderSensors(dd);
     renderHotends(dd);
+    renderColors(dd);
 
     // Calibration controls of the running probe_type only
     document.querySelectorAll('[data-probe-cal]').forEach(e => e.classList.toggle('hidden', e.dataset.probeCal !== dd.probe_type));
@@ -675,12 +793,13 @@
     $('cal-eddy-method').textContent = s.eddy_probe_method ? 'PROBE METHOD=' + s.eddy_probe_method : 'PROBE';
 
     // Tool buttons, tables and selectors (rebuilt when the tool count/active tool changes)
-    const key = n + ':' + active;
+    const key = n + ':' + active + ':' + Array.from({ length: n }, (_, i) => toolColor(i)).join(',');
     if (render.toolKey !== key) {
       render.toolKey = key;
       const tb = $('tool-buttons'); tb.innerHTML = '';
       for (let i = 0; i < n; i++) {
-        const b = btn('T' + i, i === active ? 'primary' : 'secondary', 'T' + i, true);
+        const b = btn('T' + i, i === active ? 'primary' : 'secondary', 'T' + i, false);
+        b.insertBefore(dot(toolColor(i)), b.firstChild);
         b.title = 'Change to T' + i; tb.appendChild(b);
       }
       const db = $('dock-buttons'); db.innerHTML = '';
@@ -698,7 +817,7 @@
     for (let i = 0; i < n; i++) {
       const d = dd.docks['T' + i], o = dd.offsets['T' + i], v = docks['T' + i];
       tbody.appendChild(el('tr', {}, [
-        el('td', { textContent: 'T' + i + (i === active ? ' ●' : '') }),
+        el('td', {}, [toolLabel(i, i === active ? ' (active)' : '')]),
         el('td', { className: 'dock-sensor-col' + (docksOn ? '' : ' hidden') }, [el('span', { className: sensorClass(v), textContent: sensorText(v) })]),
         el('td', { textContent: d ? fmt(d.x) + ' / ' + fmt(d.y) + ' / ' + fmt(d.z) : 'not calibrated' }),
         el('td', { textContent: i === 0 ? 'reference' : (o ? fmt(o.x) + ' / ' + fmt(o.y) + ' / ' + fmt(o.z) : 'not calibrated') }),
@@ -858,6 +977,105 @@
   $('radius').oninput = draw;
   window.addEventListener('resize', draw);
 
+  // ---- Dashboard settings: layout (localStorage) and hotend colors ----
+  const LAYOUT_KEY = 'dragons_den.layout';
+  const DEFAULT_LAYOUT = ['card-indicator', 'card-sensors', 'card-tools', 'card-hotends', 'card-hardware',
+                          'card-docks', 'card-offsets', 'card-settings', 'card-console'];
+  const PRESETS = [['Red', 'e53935'], ['Green', '43a047'], ['Black', '212121'], ['Purple', '8e24aa'],
+                   ['Blue', '1e88e5'], ['Orange', 'fb8c00'], ['Yellow', 'fdd835'], ['White', 'fafafa']];
+  const mainEl = document.querySelector('main');
+  function loadLayout() {
+    let saved = [];
+    try { saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) || '[]'); } catch (e) {}
+    const known = DEFAULT_LAYOUT.filter(id => $(id));
+    const order = (Array.isArray(saved) ? saved : []).filter(id => known.includes(id));
+    // Cards missing from the saved order (new in this version) go after their default predecessor
+    known.forEach((id, i) => {
+      if (order.includes(id)) return;
+      const prev = known.slice(0, i).reverse().find(p => order.includes(p));
+      order.splice(prev ? order.indexOf(prev) + 1 : 0, 0, id);
+    });
+    return order;
+  }
+  function applyLayout(order, save) {
+    // Wizard prompt and manual probe stay on top while they are shown
+    mainEl.prepend($('card-prompt'), $('card-probe'));
+    order.forEach(id => mainEl.appendChild($(id)));
+    if (save) { try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(order)); } catch (e) {} }
+    renderLayoutList(order);
+  }
+  function currentOrder() { return Array.from(mainEl.querySelectorAll(':scope > .v-card[data-block]')).map(c => c.id); }
+  function moveBlock(id, beforeId) {
+    const order = currentOrder().filter(x => x !== id);
+    const at = beforeId ? order.indexOf(beforeId) : -1;
+    order.splice(at < 0 ? order.length : at, 0, id);
+    applyLayout(order, true);
+  }
+  let dragId = null;
+  function dragTarget(node, ev) {
+    node.addEventListener('dragover', (e) => { if (dragId && dragId !== node.dataset.id) { e.preventDefault(); node.classList.add('drag-over'); } });
+    node.addEventListener('dragleave', () => node.classList.remove('drag-over'));
+    node.addEventListener('drop', (e) => { e.preventDefault(); node.classList.remove('drag-over'); if (dragId) moveBlock(dragId, node.dataset.id); dragId = null; });
+  }
+  function renderLayoutList(order) {
+    const ol = $('layout-list'); ol.innerHTML = '';
+    order.forEach((id, i) => {
+      const up = btn('▲', 'secondary'), down = btn('▼', 'secondary');
+      up.disabled = i === 0; down.disabled = i === order.length - 1;
+      up.title = 'Move up'; down.title = 'Move down';
+      up.onclick = () => moveBlock(id, order[i - 1]);
+      down.onclick = () => moveBlock(id, order[i + 2] || null);
+      const li = el('li', { draggable: true, dataset: { id } }, [el('span', { textContent: '⠿' }),
+        el('span', { className: 'name', textContent: $(id).dataset.block }), up, down]);
+      li.addEventListener('dragstart', () => { dragId = id; });
+      dragTarget(li);
+      ol.appendChild(li);
+    });
+  }
+  // Edit Layout: the cards themselves can be dragged by their title bar
+  document.querySelectorAll('main > .v-card[data-block]').forEach(card => {
+    card.dataset.id = card.id;
+    const title = card.querySelector('.v-card-title');
+    title.addEventListener('mousedown', () => { if (mainEl.classList.contains('editing')) card.draggable = true; });
+    card.addEventListener('dragstart', (e) => { if (!mainEl.classList.contains('editing')) { e.preventDefault(); return; } dragId = card.id; });
+    card.addEventListener('dragend', () => { card.draggable = false; });
+    title.addEventListener('mouseup', () => { card.draggable = false; });
+    dragTarget(card);
+  });
+  $('edit-layout').onchange = () => mainEl.classList.toggle('editing', $('edit-layout').checked);
+  $('layout-reset').onclick = () => { try { localStorage.removeItem(LAYOUT_KEY); } catch (e) {} applyLayout(DEFAULT_LAYOUT.filter(id => $(id)), false); };
+  function openDrawer(open) {
+    $('drawer').classList.toggle('hidden', !open); $('drawer-scrim').classList.toggle('hidden', !open);
+  }
+  $('settings-btn').onclick = () => openDrawer(true);
+  $('drawer-close').onclick = $('drawer-scrim').onclick = () => openDrawer(false);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') openDrawer(false); });
+
+  // G-code ends a command at "#": colors are sent as bare hex (COLOR=e53935)
+  function setColor(i, hex) { gcode('DD_SET_HOTEND TOOL=' + i + ' COLOR=' + (hex ? hex.replace('#', '') : 'none')); }
+  function renderColors(dd) {
+    const n = dd.tool_count, sig = n + ':' + Array.from({ length: n }, (_, i) => toolColor(i)).join(',');
+    if (renderColors.sig === sig) return;
+    renderColors.sig = sig;
+    const box = $('color-rows'); box.innerHTML = '';
+    for (let i = 0; i < n; i++) {
+      const c = toolColor(i);
+      const pick = el('input', { type: 'color', value: c || '#888888', title: 'Pick T' + i + ' color' });
+      pick.onchange = () => setColor(i, pick.value);
+      const row = el('div', { className: 'color-row', dataset: { tool: i } }, [el('span', { className: 'tool' }, [toolLabel(i)]), pick]);
+      for (const [name, hex] of PRESETS) {
+        const sw = el('button', { className: 'swatch', title: name, type: 'button' });
+        sw.style.background = '#' + hex; sw.setAttribute('aria-label', 'T' + i + ' ' + name);
+        sw.onclick = () => setColor(i, hex);
+        row.appendChild(sw);
+      }
+      const clr = btn('Clear', 'secondary'); clr.onclick = () => setColor(i, null); clr.disabled = !c;
+      row.appendChild(clr);
+      box.appendChild(row);
+    }
+  }
+
+  applyLayout(loadLayout(), false);
   showProbeFields();
   loadTheme();
   poll(); pollConsole();

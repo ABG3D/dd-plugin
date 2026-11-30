@@ -451,6 +451,8 @@ class DragonsDen:
         self._running_config = {}   # the config Klipper started with
         self.config_conflicts = []
         register_t = config.getboolean('register_t_commands', True)
+        self.register_t = register_t
+        self.tool_macros = {}       # tool -> ToolMacroStatus
         # sexball
         self.ball_od = config.getfloat('ball_od', 0., minval=0.)
         self.ball_center = config.getfloatlist('ball_center', None)
@@ -511,6 +513,13 @@ class DragonsDen:
         # not registered, so leftover pins do not need wiring.
         self.dock_sensors_enabled = config.getboolean('dock_sensors_enabled',
                                                       True)
+        # Single sensors can be switched off too (the pin stays configured)
+        self.toolhead_sensor_enabled = config.getboolean(
+            'toolhead_sensor_enabled', True)
+        # Mainsail's dashboard colours T<n> buttons from gcode_macro T<n>
+        # color / active: publish those for the native T commands
+        self.mainsail_tool_colors = config.getboolean('mainsail_tool_colors',
+                                                      True)
         # Per-hotend [dd_tool T<n>] sections (older name: [dragons_den T<n>])
         self.tool_sections = {}
         has_section = getattr(config, 'has_section', lambda name: False)
@@ -532,13 +541,18 @@ class DragonsDen:
                 params.section = name
                 self.tool_sections[tool] = params
         self.dock_sensor_pins = {}
+        self.dock_sensor_enabled = {}
         for tool in range(self.tool_count):
             pin = config.get('dock_sensor_pin_t%d' % (tool,), None)
+            flag = config.getboolean(DOCK_ENABLED % (tool,), None)
             params = self.tool_sections.get(tool)
             if params is not None and params.dock_sensor_pin:
                 pin = params.dock_sensor_pin   # [dd_tool Tn] wins
+            if params is not None and params.dock_sensor_enabled is not None:
+                flag = params.dock_sensor_enabled
             if pin:
                 self.dock_sensor_pins[tool] = pin
+            self.dock_sensor_enabled[tool] = flag is not False
         self.pause_on_detach = config.getboolean('pause_on_detach', True)
         self.detach_gcode = config.get('detach_gcode', '')
         self.sensor_settle_time = config.getfloat('sensor_settle_time', 0.3,
@@ -548,7 +562,7 @@ class DragonsDen:
         self.detached = False          # tool lost unexpectedly mid-print
         self._changing = False         # a tool change is moving the tools
         self._ready = False
-        if self.toolhead_sensor_pin:
+        if self.toolhead_sensor_pin and self.toolhead_sensor_enabled:
             buttons = self.printer.load_object(config, 'buttons')
             self.toolhead_present = False
             buttons.register_buttons([self.toolhead_sensor_pin],
@@ -556,6 +570,8 @@ class DragonsDen:
         if self.dock_sensors_enabled and self.dock_sensor_pins:
             buttons = self.printer.load_object(config, 'buttons')
             for tool, pin in sorted(self.dock_sensor_pins.items()):
+                if not self.dock_sensor_enabled[tool]:
+                    continue        # switched off: pin not registered
                 self.dock_present[tool] = False
                 buttons.register_buttons([pin], self._make_dock_cb(tool))
         # Events and commands
@@ -598,6 +614,8 @@ class DragonsDen:
              "Alias of DD_SET_HOTEND"),
             ('DD_PID_CALIBRATE', self.cmd_DD_PID_CALIBRATE,
              "PID-tune a hotend's heater and save it to dragonsnest.cfg"),
+            ('DD_QUERY_SENSORS', self.cmd_DD_QUERY_SENSORS,
+             "Report every Dragons Den, filament and probe sensor"),
         ]
         for name, func, desc in cmds:
             self.gcode.register_command(name, func, desc=desc)
@@ -645,6 +663,41 @@ class DragonsDen:
                 self.gcode.register_command(
                     name, self._make_temp_cmd(name, name == 'M109'))
         self._install_extrude_gate(extruder)
+        self.tool_macros = {}
+        if self.mainsail_tool_colors and self.register_t:
+            for tool in range(self.tool_count):
+                name = "gcode_macro T%d" % (tool,)
+                if self.printer.lookup_object(name, None) is None:
+                    self.tool_macros[tool] = ToolMacroStatus(self, tool)
+                    self.printer.add_object(name, self.tool_macros[tool])
+
+    def _tool_macro_status(self, tool):
+        """gcode_macro T<n> as Mainsail reads it: color is bare hex"""
+        color = self._tool_params(tool).color
+        return {'color': color[1:].upper() if color else '',
+                'active': tool == self.state.active_tool
+                and not self.detached}
+
+    def _sync_tool_macros(self):
+        """Your own [gcode_macro T<n>] with variable_color/variable_active:
+        keep those in step with the colors and the active tool."""
+        if not self.mainsail_tool_colors:
+            return
+        for tool in range(self.tool_count):
+            if tool in self.tool_macros:
+                continue
+            macro = self.printer.lookup_object("gcode_macro T%d" % (tool,),
+                                               None)
+            variables = getattr(macro, 'variables', None)
+            if not isinstance(variables, dict):
+                continue
+            status = self._tool_macro_status(tool)
+            new = dict(variables)
+            for key in ('color', 'active'):
+                if key in new:
+                    new[key] = status[key]
+            if new != variables:
+                macro.variables = new
 
     def _handle_ready(self):
         self._ready = True
@@ -672,6 +725,7 @@ class DragonsDen:
             # Give the MCU a moment to report the initial pin states
             self.reactor.register_callback(self._sensor_event,
                                            self.reactor.monotonic() + 1.)
+        self._sync_tool_macros()
         self._check_update()
 
     def _update_stamp_path(self):
@@ -919,12 +973,69 @@ class DragonsDen:
         settings = {key: getattr(self, key) for key in SETTINGS}
         for tool in range(self.tool_count):
             settings[DOCK_PIN % (tool,)] = self.dock_sensor_pins.get(tool)
+            settings[DOCK_ENABLED % (tool,)] = self.dock_sensor_enabled.get(
+                tool, True)
         return settings
 
     def _sensor_status(self):
         return {'toolhead': self.toolhead_present,
                 'docks': {"T%d" % t: self.dock_present.get(t)
                           for t in range(self.tool_count)}}
+
+    def _lookup_objects(self, module):
+        lookup = getattr(self.printer, 'lookup_objects', None)
+        if lookup is not None:
+            return lookup(module)
+        objects = getattr(self.printer, 'objects', {})
+        return [(n, o) for n, o in sorted(objects.items())
+                if n.startswith(module + " ")]
+
+    def _sensor_list(self, eventtime):
+        """Every sensor slot for the panel and DD_QUERY_SENSORS.
+
+        configured: a pin is set (or the object exists); enabled: the
+        sensor is read; detected: triggered (True), open (False), unknown
+        (None, also for disabled or not configured sensors). setting is the
+        DD_SET_CONFIG option that switches it; gcode a live command."""
+        out = []
+        pin = self.toolhead_sensor_pin
+        on = bool(pin) and self.toolhead_sensor_enabled
+        out.append({'id': 'toolhead', 'name': "Toolhead Sensor",
+                    'kind': 'toolhead', 'pin': pin, 'configured': bool(pin),
+                    'enabled': on, 'detected': self.toolhead_present
+                    if on else None, 'setting': 'toolhead_sensor_enabled'})
+        for tool in range(self.tool_count):
+            pin = self.dock_sensor_pins.get(tool)
+            flag = self.dock_sensor_enabled.get(tool, True)
+            on = bool(pin) and self.dock_sensors_enabled and flag
+            out.append({'id': 'dock_t%d' % (tool,), 'name': "Dock T%d" % (
+                tool,), 'kind': 'dock', 'tool': tool, 'pin': pin,
+                'configured': bool(pin), 'enabled': on,
+                'detected': self.dock_present.get(tool) if on else None,
+                'setting': DOCK_ENABLED % (tool,)})
+        for module in ('filament_switch_sensor', 'filament_motion_sensor'):
+            for name, obj in self._lookup_objects(module):
+                short = name.split(None, 1)[-1]
+                try:
+                    s = obj.get_status(eventtime)
+                except Exception:
+                    s = {}
+                out.append({'id': name, 'name': "Filament " + short,
+                            'kind': 'filament', 'sensor': short, 'pin': None,
+                            'configured': True,
+                            'enabled': bool(s.get('enabled', True)),
+                            'detected': s.get('filament_detected'),
+                            'setting': None})
+        probe = self.printer.lookup_object('probe', None)
+        if probe is not None:
+            try:
+                s = probe.get_status(eventtime)
+            except Exception:
+                s = {}
+            out.append({'id': 'probe', 'name': "Probe", 'kind': 'probe',
+                        'pin': None, 'configured': True, 'enabled': True,
+                        'detected': s.get('last_query'), 'setting': None})
+        return out
 
     ##################################################################
     # Status
@@ -950,6 +1061,7 @@ class DragonsDen:
             'tool_state': self._tool_state(),
             'detected_tool': None if detected is None else detected[1],
             'sensors': self._sensor_status(),
+            'sensor_list': self._sensor_list(eventtime),
             'kinematics_type': self.kinematics_type,
             'probe_type': self.probe_type,
             'docks': docks,
@@ -989,6 +1101,7 @@ class DragonsDen:
             logging.exception("dragons_den: unable to write %s",
                               self.nest.path)
             raise self._error("unable to write %s: %s" % (self.nest.path, e))
+        self._sync_tool_macros()
 
     def _run(self, script):
         self.gcode.run_script_from_command(script)
@@ -1461,6 +1574,14 @@ class DragonsDen:
             if value < 0.:
                 raise gcmd.error("Dragons Den: %s must be >= 0" % (param,))
             floats[attr] = (option, value)
+        color = gcmd.get('COLOR', None)
+        color_given = color is not None
+        if color_given:
+            try:
+                color = _parse_color(color)
+            except ValueError as e:
+                raise gcmd.error("Dragons Den: %s" % (e,))
+            tool_text['color'] = _format_color(color)
         pin = gcmd.get('DOCK_SENSOR_PIN', None)
         if pin is not None:
             try:
@@ -1527,6 +1648,9 @@ class DragonsDen:
             params.fan = tool_text['fan']
         if floats and tool == self.state.active_tool:
             self._apply_tool_tuning(tool)
+        if color_given:
+            params.color = color
+            self._sync_tool_macros()
         msg = "T%d %s, saved to %s" % (tool, params.describe(),
                                        self.nest.path)
         if restart:
@@ -1905,6 +2029,33 @@ class DragonsDen:
         lines.append("Config: %s" % (self.nest.path,))
         for c in self.config_conflicts:
             lines.append("WARNING: " + c)
+        gcmd.respond_info("\n".join(lines))
+
+    def cmd_DD_QUERY_SENSORS(self, gcmd):
+        """Detected / Not Detected for every sensor slot. Probe states are
+        from the last QUERY_PROBE (PROBE=1 runs one first)."""
+        if gcmd.get_int('PROBE', 0) and self.printer.lookup_object(
+                'probe', None) is not None:
+            self._run("QUERY_PROBE")
+        lines = ["Dragons Den sensors:"]
+        for s in self._sensor_list(self.reactor.monotonic()):
+            if not s['configured']:
+                state = "not configured"
+            elif not s['enabled']:
+                state = "disabled"
+            elif s['detected'] is None:
+                state = "unknown"
+            else:
+                state = "Detected" if s['detected'] else "Not Detected"
+            if s['kind'] == 'probe' and s['detected'] is not None:
+                state += " (last QUERY_PROBE)"
+            lines.append("  %s%s: %s" % (
+                s['name'], " (%s)" % (s['pin'],) if s['pin'] else "", state))
+        pending = sorted(k for k in self.pending_settings
+                         if k.endswith('_enabled'))
+        if pending:
+            lines.append("  (changed, applies after RESTART: %s)"
+                         % (", ".join(pending),))
         gcmd.respond_info("\n".join(lines))
 
     def cmd_DD_ABORT(self, gcmd):
@@ -2449,12 +2600,15 @@ class DragonsDen:
         Values with spaces or "=" can be quoted: CAMERA_URL="/a?b=c"."""
         values = {}
         keys = list(SETTINGS) + [DOCK_PIN % (t,) for t in range(MAX_TOOLS)]
+        keys += [DOCK_ENABLED % (t,) for t in range(MAX_TOOLS)]
         for key in keys:
             raw = gcmd.get(key.upper(), None)
             if raw is None:
                 continue
             try:
-                values[key] = _parse_setting(key, raw.strip())
+                values[key] = _parse_setting(
+                    key, raw.strip(), BOOL_SPEC if key.endswith('_enabled')
+                    and key not in SETTINGS else None)
             except ValueError as e:
                 raise gcmd.error("Dragons Den: %s" % (e,))
         if not values:
@@ -2468,16 +2622,21 @@ class DragonsDen:
         # old dock_sensor_pin_t<n> line in [dragons_den] is commented out
         sections = {'dragons_den': {}}
         for key, value in text.items():
-            m = re.match(r"^dock_sensor_pin_t(\d+)$", key)
+            m = re.match(r"^dock_sensor_(pin_t(\d+)|t(\d+)_enabled)$", key)
             if m:
-                tool = int(m.group(1))
+                tool = int(m.group(2) or m.group(3))
+                if tool >= self.tool_count and 'tool_count' not in values:
+                    raise gcmd.error("Dragons Den: T%d is beyond tool_count"
+                                     " %d" % (tool, self.tool_count))
                 sec = (self.tool_sections[tool].section
                        if tool in self.tool_sections
                        else self.nest.tool_section(tool))
                 vals = sections.setdefault(sec, {})
                 if ("[%s]" % sec) not in self._file_headers():
                     vals.setdefault('tool_number', str(tool))
-                vals['dock_sensor_pin'] = value
+                option = ('dock_sensor_pin' if m.group(2) is not None
+                          else 'dock_sensor_enabled')
+                vals[option] = value
                 sections['dragons_den'][key] = None
             else:
                 sections['dragons_den'][key] = value
@@ -2508,6 +2667,7 @@ SETTINGS = {
     'probe_start_z': {'kind': 'float', 'above': 0.},
     # sensors (dock_sensor_pin_t<n> are handled through DOCK_PIN)
     'toolhead_sensor_pin': {'kind': 'pin', 'optional': True},
+    'toolhead_sensor_enabled': {'kind': 'bool'},
     'dock_sensors_enabled': {'kind': 'bool'},
     # sexball
     'ball_od': {'kind': 'float', 'min': 0., 'probe': 'sexball'},
@@ -2529,6 +2689,40 @@ SETTINGS = {
 
 
 DOCK_PIN = "dock_sensor_pin_t%d"
+DOCK_ENABLED = "dock_sensor_t%d_enabled"
+BOOL_SPEC = {'kind': 'bool'}
+# Quick color names (DD_SET_HOTEND COLOR=red); otherwise #RRGGBB
+COLOR_NAMES = {'red': '#e53935', 'green': '#43a047', 'black': '#212121',
+               'purple': '#8e24aa', 'blue': '#1e88e5', 'orange': '#fb8c00',
+               'yellow': '#fdd835', 'white': '#fafafa'}
+COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+
+
+def _parse_color(raw):
+    """'#RRGGBB', 'RRGGBB', '#RGB', a COLOR_NAMES name -> '#rrggbb';
+    '' / none -> None"""
+    text = str(raw).strip().strip('"\'').strip()
+    if text.lower() == 'none':
+        return None
+    if not text:
+        # G-code drops everything from "#" on: COLOR=#ff0000 arrives empty
+        raise ValueError("empty color: write it without '#' (COLOR=ff0000),"
+                         " or COLOR=none to clear it")
+    if text.lower() in COLOR_NAMES:
+        return COLOR_NAMES[text.lower()]
+    m = COLOR_RE.match(text)
+    if not m:
+        raise ValueError("invalid color '%s' (expected #RRGGBB or one of %s)"
+                         % (raw, ", ".join(sorted(COLOR_NAMES))))
+    hexa = m.group(1).lower()
+    if len(hexa) == 3:
+        hexa = "".join(c * 2 for c in hexa)
+    return "#" + hexa
+
+
+def _format_color(color):
+    """Quoted, because Klipper reads " #" as the start of a comment"""
+    return None if color is None else '"%s"' % (color,)
 PIN_SPEC = {'kind': 'pin', 'optional': True}
 PIN_RE = re.compile(r"^[!^~]*[A-Za-z0-9_]+(:[A-Za-z0-9_]+)?$")
 BOOLS = {'true': True, '1': True, 'yes': True, 'on': True,
@@ -2662,6 +2856,8 @@ class ToolParams:
         self.fan = None            # [heater_fan <name>] of this hotend
         self.section = TOOL_SECTION % (tool,)
         self.dock_sensor_pin = None
+        self.dock_sensor_enabled = None   # None: not set, on
+        self.color = None                 # '#rrggbb' or None
         self.pressure_advance = None
         self.smooth_time = None
         self.retract_length = None
@@ -2693,6 +2889,13 @@ class ToolParams:
         self.section = config.get_name()
         pin = config.get('dock_sensor_pin', None)
         self.dock_sensor_pin = pin.strip() if pin else None
+        self.dock_sensor_enabled = config.getboolean('dock_sensor_enabled',
+                                                     None)
+        try:
+            color = config.get('color', None)
+            self.color = _parse_color(color) if color else None
+        except ValueError as e:
+            raise config.error("[%s] %s" % (config.get_name(), e))
         # Dock coordinates and the offset are written by dragons_den and
         # read back through NestStore; read here so Klipper accepts them
         for key in ('dock_x', 'dock_y', 'dock_z', 'offset_x', 'offset_y',
@@ -2713,6 +2916,8 @@ class ToolParams:
                'fan': self.fan, 'standby_temp': self.standby_temp,
                'section': self.section,
                'dock_sensor_pin': self.dock_sensor_pin,
+               'dock_sensor_enabled': self.dock_sensor_enabled,
+               'color': self.color,
                'pressure_advance': self.pressure_advance,
                'smooth_time': self.smooth_time}
         for key in RETRACT_KEYS:
@@ -2721,6 +2926,8 @@ class ToolParams:
 
     def describe(self):
         bits = ["heater %s" % (self.heater,)]
+        if self.color:
+            bits.append("color %s" % (self.color,))
         if self.fan:
             bits.append("fan %s" % (self.fan,))
         if self.pressure_advance is not None:
@@ -2730,6 +2937,18 @@ class ToolParams:
         if self.standby_temp:
             bits.append("standby %s" % (_num(self.standby_temp),))
         return ", ".join(bits)
+
+
+class ToolMacroStatus:
+    """Published as "gcode_macro T<n>" next to the native T<n> command, so
+    Mainsail's tool buttons show the hotend's color dot and the active
+    tool, as they do for a T<n> macro with variable_color/variable_active."""
+    def __init__(self, den, tool):
+        self.den = den
+        self.tool = tool
+
+    def get_status(self, eventtime=None):
+        return self.den._tool_macro_status(self.tool)
 
 
 def load_config(config):
