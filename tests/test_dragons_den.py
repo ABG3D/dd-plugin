@@ -1897,8 +1897,9 @@ def test_sensor_switch_beyond_tool_count(tmp_path):
 
 
 @pytest.mark.parametrize('raw, want', [
-    ('FF0000', '#ff0000'), ('"#00ff00"', '#00ff00'), ('abc', '#aabbcc'),
-    ('purple', '#8e24aa'), ('none', None)])
+    ('FF0000', 'FF0000'), ('ff0000', 'FF0000'), ('#ff0000', 'FF0000'),
+    ('"#00ff00"', '00FF00'), ('abc', 'AABBCC'), ('purple', '8E24AA'),
+    ('none', None)])
 def test_parse_color(raw, want):
     assert dragons_den._parse_color(raw) == want
 
@@ -1914,20 +1915,22 @@ def test_tool_color_saved_and_loaded(tmp_path):
                                tools=tool_sections())
     printer.gcode.run("DD_SET_HOTEND TOOL=1 COLOR=e53935")
     printer.gcode.run("DD_SET_HOTEND TOOL=2 COLOR=blue")
-    assert den.get_status()['tools']['T1']['color'] == '#e53935'
+    assert den.get_status()['tools']['T1']['color'] == 'E53935'
     text = nest_path(tmp_path).read_text()
-    assert 'color: "#e53935"' in text and 'color: "#1e88e5"' in text
+    # no '#': Klipper would read " #..." as a comment
+    assert 'color: E53935' in text and 'color: 1E88E5' in text
+    assert '#e53935' not in text.lower()
     cfg = read_cfg(nest_path(tmp_path))
-    assert cfg['dd_tool T1']['color'] == '"#e53935"'
+    assert cfg['dd_tool T1']['color'] == 'E53935'
     assert not den.restart_pending          # colors apply at once
     printer.gcode.run("DD_SET_CONFIG TOOL_COUNT=3")   # for the restart
     printer2, den2 = restart_from_file(tmp_path)
-    assert den2.get_status()['tools']['T1']['color'] == '#e53935'
-    assert den2.get_status()['tools']['T2']['color'] == '#1e88e5'
+    assert den2.get_status()['tools']['T1']['color'] == 'E53935'
+    assert den2.get_status()['tools']['T2']['color'] == '1E88E5'
     assert den2.get_status()['tools']['T0']['color'] is None
     printer2.gcode.run("DD_SET_HOTEND TOOL=1 COLOR=none")
     assert den2.tools[1].color is None
-    assert 'color: "#e53935"' not in nest_path(tmp_path).read_text()
+    assert 'color: E53935' not in nest_path(tmp_path).read_text()
 
 
 def test_tool_color_with_hash_is_rejected(tmp_path):
@@ -1937,7 +1940,7 @@ def test_tool_color_with_hash_is_rejected(tmp_path):
     printer.gcode.run("DD_SET_HOTEND TOOL=1 COLOR=red")
     with pytest.raises(CommandError, match="without '#'"):
         printer.gcode.run("DD_SET_HOTEND TOOL=1 COLOR=#00ff00")
-    assert den.tools[1].color == '#e53935'
+    assert den.tools[1].color == 'E53935'
 
 
 def test_invalid_color_in_config(tmp_path):
@@ -1988,3 +1991,148 @@ def test_own_tool_macros_get_color_and_active(tmp_path):
     assert macros[2].variables == {'color': 'FDD835', 'active': True,
                                    'other': 1}
     assert macros[0].variables['active'] is False
+
+
+def test_old_quoted_hash_colors_still_load(tmp_path):
+    """Files written by the previous version: color: "#e53935" """
+    printer = FakePrinter(str(tmp_path / "printer.cfg"))
+    params = dragons_den.load_config_prefix(FakeConfig(
+        printer, {'color': '"#e53935"'}, name='dd_tool T1'))
+    assert params.color == 'E53935'
+
+
+def test_hash_color_line_is_a_comment_in_klipper(tmp_path):
+    """Why colors are stored bare: Klipper's parser cuts " #..." off."""
+    path = nest_path(tmp_path)
+    path.write_text("[dd_tool T1]\ncolor: #E53935\n")
+    assert read_cfg(path)['dd_tool T1']['color'] == ''
+
+
+######################################################################
+# dock_extra_y, DD_SET_DOCK, front_dock_max_y, dashboard layout
+######################################################################
+
+def test_tool_change_with_dock_extra_y(tmp_path):
+    """Entry point (bolts flush) -> on by dock_extra_y -Y to seat them ->
+    slide, unlock, pull back. Pickup goes straight to the seated Y."""
+    printer, den = make(tmp_path, tool_count=3, dock_extra_y=2)
+    setup_tools(printer, den)
+    g, th = printer.gcode, printer.toolhead
+    g.run("T1")
+    assert [m[0] for m in th.moves] == [
+        (100., 100., 25., 0.),                      # z hop
+        (50., 80., 25., 0.),                        # T0 approach
+        (50., 10., 25., 0.),                        # entry point
+        (50., 8., 25., 0.),                         # seat: -dock_extra_y
+        (45., 8., 25., 0.),                         # slide into dock
+        (45., 8., 25., -3.),                        # unlock
+        (45., 80., 25., -3.),                       # pull back +Y
+        (115., 80., 25., -3.),                      # T1 approach
+        (115., 8., 25., -3.),                       # engage at seated Y
+        (115., 8., 25., 0.),                        # lock
+        (120., 8., 25., 0.),                        # slide out
+        (120., 80., 25., 0.),                       # pull back +Y
+        (101., 99.5, 25., 0.),                      # return + offset delta
+    ]
+
+
+def test_slow_test_dock_with_dock_extra_y(tmp_path):
+    printer, den = make(tmp_path, tool_count=3, dock_extra_y=1.5)
+    setup_tools(printer, den)
+    th = printer.toolhead
+    printer.gcode.run("DD_TEST_DOCK")
+    ys = [m[0][1] for m in th.moves]
+    assert ys[ys.index(10.):ys.index(10.) + 2] == [10., 8.5]
+    seated = [m for m in th.moves if m[0][1] == 8.5]
+    assert [m[0][0] for m in seated] == [50., 45., 45.]   # seat, slide, unlock
+    # seat and slide at verify_speed (the unlock is an extruder move)
+    assert all(m[1] == pytest.approx(den.verify_speed) for m in seated[:2])
+    assert th.moves[-1][0][1] == 80.                       # pulled back
+    assert den.state.active_tool == -1
+
+
+def test_dock_extra_y_beyond_y_min(tmp_path):
+    printer, den = make(tmp_path, tool_count=3, dock_extra_y=12)
+    setup_tools(printer, den)                # docks at Y=10, Y min is 0
+    with pytest.raises(CommandError, match="beyond the Y minimum"):
+        printer.gcode.run("T1")
+    assert den.state.active_tool == 0
+
+
+def test_dock_extra_y_in_verify_prompt_and_settings(tmp_path):
+    printer, den = make(tmp_path, dock_extra_y=2)
+    g, th = printer.gcode, printer.toolhead
+    g.run("DD_CALIBRATE_DOCKS")
+    text = " ".join(g.prompts())
+    assert "flush with the T0 dock entry holes" in text
+    assert "dock_extra_y (2mm)" in text
+    th.hand_move(x=50., y=10.)
+    g.run("DD_RESPOND ACTION=accept")
+    assert "pushes on 2mm -Y" in " ".join(g.prompts())
+    assert den.get_status()['settings']['dock_extra_y'] == 2.
+    g.run("DD_SET_CONFIG DOCK_EXTRA_Y=3.5")
+    assert read_cfg(nest_path(tmp_path))['dragons_den'][
+        'dock_extra_y'] == '3.5'
+    with pytest.raises(CommandError, match="dock_extra_y must be >= 0"):
+        g.run("DD_SET_CONFIG DOCK_EXTRA_Y=-1")
+
+
+def test_set_dock_by_hand(tmp_path):
+    printer, den = make(tmp_path, tool_count=3, front_dock_max_y=40)
+    g = printer.gcode
+    g.run("DD_SET_DOCK TOOL=1 X=120.5 Y=40")      # limit is inclusive
+    assert den.state.docks[1] == [120.5, 40., None]
+    assert read_cfg(nest_path(tmp_path))['dd_tool T1']['dock_y'] == '40'
+    g.run("DD_SET_DOCK TOOL=1 Y=12")              # X kept
+    assert den.state.docks[1][:2] == [120.5, 12.]
+    with pytest.raises(CommandError, match="must be <= 40.000"):
+        g.run("DD_SET_DOCK TOOL=1 Y=40.01")
+    assert den.state.docks[1][1] == 12.
+    with pytest.raises(CommandError, match="give X= and Y="):
+        g.run("DD_SET_DOCK TOOL=2 X=10")
+
+
+@pytest.mark.parametrize('limit, dock_y, ok', [
+    (60., 60., True), (60., 60.5, False), (80., 70., True), (30., 35., False)])
+def test_front_dock_max_y_boundary(tmp_path, limit, dock_y, ok):
+    """Raising front_dock_max_y allows deeper docks, lowering it tightens
+    the front zone; a dock beyond it is refused before any motion."""
+    printer, den = make(tmp_path, tool_count=3, front_dock_max_y=limit)
+    setup_tools(printer, den)
+    den.state.docks[1] = [120., dock_y, None]
+    if ok:
+        printer.gcode.run("T1")
+        assert den.state.active_tool == 1
+    else:
+        with pytest.raises(CommandError, match="not on the front dock bar"):
+            printer.gcode.run("T1")
+        assert printer.toolhead.moves == []
+        assert den.state.active_tool == 0
+
+
+def test_front_dock_default_is_middle_of_y(tmp_path):
+    printer, den = make(tmp_path, tool_count=3)
+    setup_tools(printer, den)
+    y_max = den._toolhead_status()['axis_maximum'][1]
+    den.state.docks[1] = [120., y_max / 2., None]   # middle: rejected
+    with pytest.raises(CommandError, match="must be <"):
+        printer.gcode.run("T1")
+
+
+def test_save_layout(tmp_path):
+    printer, den = make(tmp_path)
+    g = printer.gcode
+    layout = "indicator:1:0,sensors:1:0,tools:1:3,hotends:3:0"
+    g.run("DD_SAVE_LAYOUT LAYOUT=" + layout)
+    assert den.get_status()['panel_layout'] == layout
+    assert read_cfg(nest_path(tmp_path))['dragons_den'][
+        'panel_layout'] == layout
+    assert not den.restart_pending
+    _, den2 = restart_from_file(tmp_path)
+    assert den2.get_status()['panel_layout'] == layout
+    with pytest.raises(CommandError, match="invalid LAYOUT"):
+        g.run("DD_SAVE_LAYOUT LAYOUT=bad")
+    g.run("DD_SAVE_LAYOUT LAYOUT=none")
+    assert den.get_status()['panel_layout'] == ''
+    assert 'panel_layout' not in read_cfg(nest_path(tmp_path))[
+        'dragons_den']

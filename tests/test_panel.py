@@ -519,28 +519,53 @@ def test_panel_hardware_fields_are_hotend_params():
 
 
 def test_panel_dashboard_blocks_and_settings():
-    """Top row Attached Tool + Sensors, Hotend Hardware before Dock
-    Calibration, the gear drawer with layout editor and hotend colors."""
+    """Top row Attached Tool + Sensors + Tool Control; the pencil and the
+    gear in the top bar; a resizable masonry grid; the Settings drawer with
+    Layout / Toolhead / per-hotend tabs."""
     import re
     html = open(os.path.join(ROOT, "moonraker",
                              "dragons_den_panel.html")).read()
     for needle in ['data-block="Attached Tool"', 'data-block="Sensors"',
-                   'data-block="Hotend Hardware"',
                    'data-block="Dock Calibration"',
                    'data-block="Offset Calibration"',
                    'data-block="Tool Control"', 'data-gcode="DD_QUERY_SENSORS"',
                    "Not Configured", "Not Detected", "SET_FILAMENT_SENSOR",
-                   'id="settings-btn"', 'id="edit-layout"', "Reset Default Layout",
-                   "localStorage", "dragons_den.layout", "COLOR=",
-                   "type: 'color'", "Purple", "dd-dot"]:
+                   'id="settings-btn"', 'id="edit-btn"', 'href="#dd-pencil"',
+                   'aria-pressed', "Reset Layout", "localStorage",
+                   "dragons_den.layout", "DD_SAVE_LAYOUT LAYOUT=",
+                   "grid-auto-flow: row dense", "grid-row: span var(--rows",
+                   "rs-handle", "ResizeObserver", "COLOR=", "type: 'color'",
+                   "Purple", "dd-dot", 'data-tab="layout"',
+                   'data-tab="toolhead"', 'data-pane="hotend"',
+                   "DD_SET_DOCK TOOL=", "DD_SET_OFFSET TOOL=",
+                   'name="dock_extra_y"']:
         assert needle in html, needle
-    m = re.search(r"DEFAULT_LAYOUT = \[([^\]]*)\]", html)
-    order = re.findall(r"'(card-[a-z]+)'", m.group(1))
-    assert order[:2] == ['card-indicator', 'card-sensors']
-    assert order.index('card-hardware') + 1 == order.index('card-docks')
-    for card in order:
-        assert 'id="%s"' % (card,) in html
-    # the compact indicator is not a full-width card any more
-    assert 'class="v-card" id="card-indicator"' in html
-    # colors go out as bare hex: G-code ends a command at "#"
-    assert "hex.replace('#', '')" in html
+    m = re.search(r"DEFAULT_LAYOUT = \[(.*?)\];", html, re.S)
+    order = re.findall(r"\['([a-z]+)', (\d), (\d+)\]", m.group(1))
+    assert [o[0] for o in order[:3]] == ['indicator', 'sensors', 'tools']
+    assert all(o[1] == '1' for o in order[:3])          # compact top row
+    for name, w, h in order:
+        assert 'id="card-%s"' % (name,) in html
+    # Settings & Persistence and Hotend Hardware live in the drawer now
+    drawer = html[html.index('<aside id="drawer"'):html.index('</aside>')]
+    assert '<form id="settings"' in drawer and 'id="hw-fields"' in drawer
+    main = html[html.index('<main>'):html.index('</main>')]
+    assert 'id="card-settings"' not in main and 'id="hw-fields"' not in main
+    # the edit toggle sits in the header, next to the gear
+    header = html[html.index('<header'):html.index('</header>')]
+    assert header.index('id="edit-btn"') < header.index('id="settings-btn"')
+    # colors go out as bare hex (G-code ends a command at "#") and get
+    # their "#" back for CSS
+    assert "hex.replace(/^#/, '')" in html
+    assert "'#' + String(c).replace(/^#/, '')" in html
+
+
+def test_layout_format_matches_module():
+    """The panel's layout string is what DD_SAVE_LAYOUT accepts."""
+    import re
+    html = open(os.path.join(ROOT, "moonraker",
+                             "dragons_den_panel.html")).read()
+    m = re.search(r"DEFAULT_LAYOUT = \[(.*?)\];", html, re.S)
+    text = ",".join("%s:%s:%s" % o for o in re.findall(
+        r"\['([a-z]+)', (\d), (\d+)\]", m.group(1)))
+    assert dragons_den.LAYOUT_RE.match(text)

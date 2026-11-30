@@ -8,7 +8,7 @@ Dragons Den swaps **hotends**, not whole toolheads. One extruder stepper stays o
 - **Guided calibration** of dock positions and tool offsets: eddy probe, calibration ball (sexball), USB camera or paper test
 - **Native wizards:** they run as Klipper action prompts, so they work in Mainsail and Fluidd
 - **Optional sensors:** toolhead and per-dock sensors detect the attached hotend (also when swapped by hand), check every dock and pickup, and pause a print when a hotend is lost
-- **Control panel** in Mainsail's sidebar for tool control, per-hotend heater/fan/PID settings, calibration and the camera view
+- **Control panel** in Mainsail's sidebar: a dashboard of movable, resizable cards for tool control, sensors, calibration and the camera view, plus a Settings drawer with per-hotend tabs (heater, fan, PID, dock, offset, color)
 - **One config file**, `dragons-den/dragonsnest.cfg`, holds every hotend's hardware and calibration; the plugin writes results there in place
 
 > **Status:** v0.0.1 has been tested against mocked Klipper objects only, not on a printer yet. Run the first tool changes slowly and keep a hand near the power switch.
@@ -19,24 +19,24 @@ Dragons Den swaps **hotends**, not whole toolheads. One extruder stepper stays o
 
 ## How a tool change works
 
-The extruder stays on the toolhead; the hotend is what docks. For each dock the plugin stores the **entry point**: the toolhead position where the hotend's bolt heads sit in the dock entry holes.
+The extruder stays on the toolhead; the hotend is what docks. For each dock the plugin stores the **entry point**: the toolhead position where the tops of the hotend's bolt heads sit flush with the dock entry holes. Docking then pushes on by `dock_extra_y` (default 0) to seat the bolts.
 
-**Docks are front-mounted.** The dock bar sits at the front of the printer (low Y), with the docks opening toward `+Y` (the print area). The toolhead enters a dock moving `-Y` and pulls out moving `+Y`. Rear dock positions are rejected.
+**Docks are front-mounted.** The dock bar sits at the front of the printer (low Y), with the docks opening toward `+Y` (the print area). The toolhead enters a dock moving `-Y` and pulls out moving `+Y`. A dock beyond `front_dock_max_y` (default: the middle of the Y axis) is rejected ([details](documentation/README.md#front-dock-zone-front_dock_max_y)).
 
 A change from `T0` to `T1`:
 
 1. **Save state.** `SAVE_GCODE_STATE`, Z hop by `z_hop` (default 5 mm). If the two hotends have different heaters, `T1` starts heating to `T0`'s target while still docked.
 2. **Dock T0.**
    1. Travel to the approach point `(dock_x, dock_y + clear_y_dist)`; on a floating gantry also move to `dock_z`.
-   2. Move `-Y` to the entry point.
+   2. Move `-Y` to the entry point, then on by `dock_extra_y` to `dock_y - dock_extra_y` to seat the bolts.
    3. Slide X by `dock_x_travel` (default -5 mm) into the dock.
    4. Retract the shared extruder `lock_retract_dist` (default 3 mm) to unlock the hotend.
-   5. Pull back `+Y` by `clear_y_dist` (default 70 mm).
+   5. Pull back `+Y` to the approach point.
 
    With sensors, the toolhead must now read empty and T0's dock seated. T0's heater drops to its `standby_temp`.
 3. **Pick up T1.**
    1. Approach at `(dock_x + dock_x_travel, dock_y + clear_y_dist)`.
-   2. Move `-Y` in.
+   2. Move `-Y` in to `dock_y - dock_extra_y`.
    3. Extrude `lock_retract_dist` to lock.
    4. Slide X back, then pull back `+Y`.
 

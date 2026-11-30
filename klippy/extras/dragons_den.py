@@ -416,6 +416,12 @@ class DragonsDen:
         self.lock_retract_dist = config.getfloat('lock_retract_dist', 3.0,
                                                  minval=0.)
         self.clear_y_dist = config.getfloat('clear_y_dist', 70.0, above=0.)
+        # Calibration stores the entry point (bolt heads flush with the dock
+        # entry holes); docking pushes this much further -Y to seat them
+        self.dock_extra_y = config.getfloat('dock_extra_y', 0., minval=0.)
+        # Panel dashboard layout: "<card>:<width>:<height>,...", saved by
+        # DD_SAVE_LAYOUT (read here so Klipper accepts the option)
+        self.panel_layout = config.get('panel_layout', '').strip()
         # Docks sit on a front-mounted dock bar (low Y). Defaults to the
         # front half of the Y axis when not set.
         self.front_dock_max_y = config.getfloat('front_dock_max_y', None)
@@ -616,6 +622,10 @@ class DragonsDen:
              "PID-tune a hotend's heater and save it to dragonsnest.cfg"),
             ('DD_QUERY_SENSORS', self.cmd_DD_QUERY_SENSORS,
              "Report every Dragons Den, filament and probe sensor"),
+            ('DD_SET_DOCK', self.cmd_DD_SET_DOCK,
+             "Set a dock entry point by hand and save it"),
+            ('DD_SAVE_LAYOUT', self.cmd_DD_SAVE_LAYOUT,
+             "Save the panel's dashboard layout to dragonsnest.cfg"),
         ]
         for name, func, desc in cmds:
             self.gcode.register_command(name, func, desc=desc)
@@ -674,7 +684,7 @@ class DragonsDen:
     def _tool_macro_status(self, tool):
         """gcode_macro T<n> as Mainsail reads it: color is bare hex"""
         color = self._tool_params(tool).color
-        return {'color': color[1:].upper() if color else '',
+        return {'color': color or '',
                 'active': tool == self.state.active_tool
                 and not self.detached}
 
@@ -1062,6 +1072,8 @@ class DragonsDen:
             'detected_tool': None if detected is None else detected[1],
             'sensors': self._sensor_status(),
             'sensor_list': self._sensor_list(eventtime),
+            'panel_layout': self.panel_layout,
+            'dock_extra_y': self.dock_extra_y,
             'kinematics_type': self.kinematics_type,
             'probe_type': self.probe_type,
             'docks': docks,
@@ -1130,6 +1142,23 @@ class DragonsDen:
             raise self._error("dock for T%d is not calibrated"
                               " (run DD_CALIBRATE_DOCKS)" % (tool,))
         self._check_front_dock(tool, self.state.docks[tool][1])
+        self._check_seat_y(tool, self.state.docks[tool][1])
+
+    def _seat_y(self, dock_y):
+        """Where the bolts sit fully in the dock: dock_extra_y past the
+        entry point, toward the front (-Y)."""
+        return dock_y - self.dock_extra_y
+
+    def _check_seat_y(self, tool, dock_y):
+        if not self.dock_extra_y:
+            return
+        y_min = self._toolhead_status()['axis_minimum'][1]
+        seat = self._seat_y(dock_y)
+        if seat < y_min:
+            raise self._error(
+                "T%d dock Y=%.3f minus dock_extra_y %s is %.3f, beyond the Y"
+                " minimum %.3f. Lower dock_extra_y or recalibrate the dock."
+                % (tool, dock_y, _num(self.dock_extra_y), seat, y_min))
 
     def _front_dock_limit(self):
         """(limit, inclusive): dock Y must be <= front_dock_max_y when set,
@@ -1765,13 +1794,16 @@ class DragonsDen:
     def _dock_tool(self, tool, speed, travel_speed, return_z=None):
         """Put the attached tool into its dock.
 
-        approach (x, y + clear) -> entry (x, y) moving -Y -> slide X by
-        dock_x_travel -> extruder retract unlocks -> pull back +Y by
-        clear_y_dist."""
+        approach (x, y + clear) -> entry (x, y) moving -Y -> on by
+        dock_extra_y to seat the bolts (y - dock_extra_y) -> slide X by
+        dock_x_travel -> extruder retract unlocks -> pull back +Y to the
+        approach point."""
         x, y, z = self._dock_xyz(tool)
         ay = self._approach_y(y)
         self._approach(x, ay, z, travel_speed)
         self._move(y=y, speed=speed)
+        if self.dock_extra_y:
+            self._move(y=self._seat_y(y), speed=speed)
         self._move(x=x + self.dock_x_travel, speed=speed)
         self._extruder_lock(-self.lock_retract_dist, tool)
         self._move(y=ay, speed=speed)
@@ -1779,11 +1811,12 @@ class DragonsDen:
             self._move(z=return_z, speed=self.z_speed)
 
     def _pickup_tool(self, tool, speed, travel_speed, return_z=None):
-        """Take a tool out of its dock (reverse of _dock_tool)."""
+        """Take a tool out of its dock (reverse of _dock_tool): the hotend
+        sits seated, dock_extra_y past the entry point."""
         x, y, z = self._dock_xyz(tool)
         ay = self._approach_y(y)
         self._approach(x + self.dock_x_travel, ay, z, travel_speed)
-        self._move(y=y, speed=speed)
+        self._move(y=self._seat_y(y), speed=speed)
         self._extruder_lock(self.lock_retract_dist, tool)
         self._move(x=x, speed=speed)
         self._move(y=ay, speed=speed)
@@ -2031,6 +2064,45 @@ class DragonsDen:
             lines.append("WARNING: " + c)
         gcmd.respond_info("\n".join(lines))
 
+    def cmd_DD_SET_DOCK(self, gcmd):
+        """Dock entry point (bolt heads flush with the entry holes) of one
+        tool, by hand: DD_SET_DOCK TOOL=1 X=120 Y=10.5 [Z=..]"""
+        tool = gcmd.get_int('TOOL', minval=0)
+        self._check_tool(tool)
+        cur = self.state.docks.get(tool, [None, None, None])
+        x = gcmd.get_float('X', cur[0])
+        y = gcmd.get_float('Y', cur[1])
+        z = gcmd.get_float('Z', cur[2]) if self.floating else None
+        if x is None or y is None:
+            raise gcmd.error("Dragons Den: T%d has no dock yet; give X= and"
+                             " Y=" % (tool,))
+        if self.floating and z is None:
+            raise gcmd.error("Dragons Den: a floating gantry dock needs Z=")
+        self._check_front_dock(tool, y)
+        self._check_seat_y(tool, y)
+        self.state.docks[tool] = [x, y, z]
+        self._save()
+        self._respond("T%d dock set to X=%.3f Y=%.3f%s" % (
+            tool, x, y, "" if z is None else " Z=%.3f" % (z,)))
+
+    def cmd_DD_SAVE_LAYOUT(self, gcmd):
+        """LAYOUT=<card>:<w>:<h>,... (h 0 = auto height); LAYOUT=none
+        removes it. Saved to [dragons_den] panel_layout, no restart."""
+        raw = gcmd.get('LAYOUT').strip()
+        value = None if raw.lower() in ('', 'none') else raw.lower()
+        if value is not None and not LAYOUT_RE.match(value):
+            raise gcmd.error("Dragons Den: invalid LAYOUT '%s' (expected"
+                             " card:width:height,...)" % (raw,))
+        try:
+            self.nest.update_sections({'dragons_den': {'panel_layout':
+                                                       value}})
+        except (IOError, OSError) as e:
+            raise self._error("unable to write %s: %s" % (self.nest.path, e))
+        self._reload_file_sections()
+        self.panel_layout = value or ''
+        self._respond("dashboard layout %s" % (
+            "saved" if value else "reset to the default"))
+
     def cmd_DD_QUERY_SENSORS(self, gcmd):
         """Detected / Not Detected for every sensor slot. Probe states are
         from the last QUERY_PROBE (PROBE=1 runs one first)."""
@@ -2107,8 +2179,11 @@ class DragonsDen:
         items = [
             ('text', "1. Attach T%d to the toolhead." % (tool,)),
             ('text', "2. Jog (or turn motors off and push by hand) until the"
-                     " bolt heads sit centered in the T%d dock entry hole."
-                     " Align %s." % (tool, axes)),
+                     " tops of the bolt heads sit flush with the T%d dock"
+                     " entry holes, centered on them. Do not push past"
+                     " them. Align %s." % (tool, axes)),
+            ('text', "Docking later pushes on by dock_extra_y (%smm) -Y to"
+                     " seat the bolts." % (_num(self.dock_extra_y),)),
             ('text', "Docks are on the front dock bar (low Y); the toolhead"
                      " enters moving -Y and pulls out moving +Y."),
             ('text', "3. Press Accept: the toolhead pulls back %smm in +Y and"
@@ -2134,12 +2209,15 @@ class DragonsDen:
         items = [
             ('text', "Dock T%d saved: %s" % (tool, pos)),
             ('text', "Run slow verification dock?"),
-            ('text', "Yes moves to the entry point at %s mm/s, slides X %smm,"
-                     " retracts %smm to unlock and pulls back +Y %smm, leaving"
-                     " T%d in its dock." % (
-                         _num(self.verify_speed), _num(self.dock_x_travel),
+            ('text', "Yes moves to the entry point at %s mm/s, pushes on"
+                     " %smm -Y to seat the bolts, slides X %smm, retracts %smm"
+                     " to unlock and pulls back +Y %smm, leaving T%d in its"
+                     " dock." % (
+                         _num(self.verify_speed), _num(self.dock_extra_y),
+                         _num(self.dock_x_travel),
                          _num(self.lock_retract_dist),
-                         _num(self.clear_y_dist), tool)),
+                         _num(self.clear_y_dist + self.dock_extra_y),
+                         tool)),
             ('group', [("Yes", self._action('verify_yes'), "primary"),
                        ("No", self._action('verify_no'), "secondary")]),
         ]
@@ -2663,6 +2741,7 @@ SETTINGS = {
     'dock_x_travel': {'kind': 'float'},
     'lock_retract_dist': {'kind': 'float', 'min': 0.},
     'clear_y_dist': {'kind': 'float', 'above': 0.},
+    'dock_extra_y': {'kind': 'float', 'min': 0.},
     'front_dock_max_y': {'kind': 'float', 'optional': True},
     'probe_start_z': {'kind': 'float', 'above': 0.},
     # sensors (dock_sensor_pin_t<n> are handled through DOCK_PIN)
@@ -2692,15 +2771,16 @@ DOCK_PIN = "dock_sensor_pin_t%d"
 DOCK_ENABLED = "dock_sensor_t%d_enabled"
 BOOL_SPEC = {'kind': 'bool'}
 # Quick color names (DD_SET_HOTEND COLOR=red); otherwise #RRGGBB
-COLOR_NAMES = {'red': '#e53935', 'green': '#43a047', 'black': '#212121',
-               'purple': '#8e24aa', 'blue': '#1e88e5', 'orange': '#fb8c00',
-               'yellow': '#fdd835', 'white': '#fafafa'}
+COLOR_NAMES = {'red': 'E53935', 'green': '43A047', 'black': '212121',
+               'purple': '8E24AA', 'blue': '1E88E5', 'orange': 'FB8C00',
+               'yellow': 'FDD835', 'white': 'FAFAFA'}
+LAYOUT_RE = re.compile(r"^[a-z]+:\d{1,2}:\d{1,2}(,[a-z]+:\d{1,2}:\d{1,2})*$")
 COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 
 
 def _parse_color(raw):
-    """'#RRGGBB', 'RRGGBB', '#RGB', a COLOR_NAMES name -> '#rrggbb';
-    '' / none -> None"""
+    """'RRGGBB', '#RRGGBB', '"#RRGGBB"', 'RGB', a COLOR_NAMES name ->
+    'RRGGBB' (bare uppercase hex, no '#'); none -> None"""
     text = str(raw).strip().strip('"\'').strip()
     if text.lower() == 'none':
         return None
@@ -2714,15 +2794,15 @@ def _parse_color(raw):
     if not m:
         raise ValueError("invalid color '%s' (expected #RRGGBB or one of %s)"
                          % (raw, ", ".join(sorted(COLOR_NAMES))))
-    hexa = m.group(1).lower()
+    hexa = m.group(1).upper()
     if len(hexa) == 3:
         hexa = "".join(c * 2 for c in hexa)
-    return "#" + hexa
+    return hexa
 
 
 def _format_color(color):
-    """Quoted, because Klipper reads " #" as the start of a comment"""
-    return None if color is None else '"%s"' % (color,)
+    """Saved without '#': Klipper reads " #" as the start of a comment"""
+    return color
 PIN_SPEC = {'kind': 'pin', 'optional': True}
 PIN_RE = re.compile(r"^[!^~]*[A-Za-z0-9_]+(:[A-Za-z0-9_]+)?$")
 BOOLS = {'true': True, '1': True, 'yes': True, 'on': True,
@@ -2857,7 +2937,7 @@ class ToolParams:
         self.section = TOOL_SECTION % (tool,)
         self.dock_sensor_pin = None
         self.dock_sensor_enabled = None   # None: not set, on
-        self.color = None                 # '#rrggbb' or None
+        self.color = None                 # 'RRGGBB' (no '#') or None
         self.pressure_advance = None
         self.smooth_time = None
         self.retract_length = None

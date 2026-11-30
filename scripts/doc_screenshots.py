@@ -94,7 +94,7 @@ def build_printer(tmp, tool_count=3, dock_sensors=True, **options):
     return printer, den
 
 
-COLORS = ['#e53935', '#1e88e5', '#43a047', '#8e24aa']
+COLORS = ['E53935', '1E88E5', '43A047', '8E24AA']   # stored without '#'
 
 
 class SensorStub:
@@ -227,6 +227,10 @@ MOCK = """<script>
     document.head.appendChild(css);
   }
   window.addEventListener('load', () => setTimeout(() => {
+    if (Q.get('drawer')) window.ddOpenSettings(true, Q.get('drawer'));
+    if (Q.get('edit')) window.ddSetEditing(true);
+  }, 1200));
+  window.addEventListener('load', () => setTimeout(() => {
     const target = Q.get('drawer') ? document.getElementById('drawer')
                  : only ? document.getElementById(only) : document.querySelector('main');
     const r = target.getBoundingClientRect();
@@ -239,22 +243,25 @@ MOCK = """<script>
 # (file, state, card or None for the whole page, theme, extra)
 SHOTS = [
     ("panel-overview.png", "main", None, "dark", {'header': '1'}),
-    ("panel-light.png", "main", "card-indicator", "light", {'header': '1'}),
-    ("card-attached-tool.png", "main", "card-indicator", "dark", {}),
-    ("card-sensors.png", "main", "card-sensors", "dark", {}),
+    ("panel-edit-layout.png", "main", None, "dark", {'header': '1', 'edit': '1'}),
+    ("panel-light.png", "main", "card-indicator", "light", {'header': '1', '_width': 760}),
+    ("card-attached-tool.png", "main", "card-indicator", "dark", {'_width': 520}),
+    ("card-sensors.png", "main", "card-sensors", "dark", {'_width': 520}),
+    ("card-tools.png", "main", "card-tools", "dark", {'_width': 520}),
     ("card-hotends.png", "main", "card-hotends", "dark", {}),
-    ("card-hardware.png", "main", "card-hardware", "dark", {}),
-    ("dashboard-settings.png", "main", None, "dark",
-     {'drawer': '1', '_width': 520}),
-    ("card-tools.png", "main", "card-tools", "dark", {}),
     ("card-docks.png", "main", "card-docks", "dark", {}),
     ("card-offsets.png", "main", "card-offsets", "dark", {}),
-    ("card-settings.png", "main", "card-settings", "dark", {}),
     ("card-wizard.png", "wizard", "card-prompt", "dark", {}),
     ("card-paper-test.png", "wizard", "card-probe", "dark", {}),
-    ("card-detached.png", "detached", "card-indicator", "dark", {}),
+    ("card-detached.png", "detached", "card-indicator", "dark", {'_width': 520}),
     ("card-conflicts.png", "detached", "card-hotends", "dark", {}),
-    ("card-no-dock-sensors.png", "nodocks", "card-indicator", "dark", {}),
+    ("card-no-dock-sensors.png", "nodocks", "card-indicator", "dark", {'_width': 520}),
+    ("settings-layout.png", "main", None, "dark",
+     {'drawer': 'layout', '_width': 640}),
+    ("settings-toolhead.png", "main", None, "dark",
+     {'drawer': 'toolhead', '_width': 640}),
+    ("settings-hotend.png", "main", None, "dark",
+     {'drawer': 'T1', '_width': 640}),
 ]
 
 

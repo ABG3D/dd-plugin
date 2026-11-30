@@ -9,6 +9,8 @@ This is the complete guide to the Dragons Den Klipper plugin. The [project READM
 - [Shared extruder configuration](#shared-extruder-configuration)
 - [What changes with a hotend](#what-changes-with-a-hotend)
 - [Toolhead and dock sensors](#toolhead-and-dock-sensors)
+- [Front dock zone: `front_dock_max_y`](#front-dock-zone-front_dock_max_y)
+- [Dock depth: `dock_extra_y`](#dock-depth-dock_extra_y)
 - [`printer.cfg` and `moonraker.conf` setup](#printercfg-and-moonrakerconf-setup)
 - [Updates through Moonraker](#updates-through-moonraker)
 - [Persistence: `dragons-den/dragonsnest.cfg`](#persistence-dragons-dendragonsnestcfg)
@@ -217,6 +219,61 @@ Behaviour:
 
 Without sensors, the active tool is whatever the last tool change or `DD_SET_ACTIVE_TOOL` set.
 
+## Front dock zone: `front_dock_max_y`
+
+Dragons Den docks only mount on a dock bar at the **front** of the printer (low Y). `front_dock_max_y` is the largest Y a dock entry point may have: the boundary of the front dock zone.
+
+**Why it exists.** Every tool change drives the toolhead into a dock moving `-Y` and then slides and pulls it out. If a dock position were saved with a rear Y (a mistyped `DD_SET_DOCK`, a wizard run with the toolhead in the wrong place, a corrupt file), a tool change would drive the hotend into whatever sits at the back of the bed. The plugin refuses such a dock instead, before any motion.
+
+**What is checked.** Every dock Y, at each of these points:
+- when the calibration wizard measures it (`DD_CALIBRATE_DOCKS`)
+- when you set it by hand (`DD_SET_DOCK`, the Dock fields in Settings → `Tn`)
+- before every tool change and `DD_TEST_DOCK`, for the saved value
+
+A dock outside the zone stops with `T1 dock Y=… is not on the front dock bar (must be <= 60.000)` and nothing moves.
+
+**The limit.**
+- **Not set (default):** the middle of the Y axis. A dock must be strictly in the front half: on a bed with `position_max: 300` for Y, `dock_y < 150`.
+- **Set:** the dock Y must be **at most** this value (the limit itself is allowed).
+
+**Examples** with `front_dock_max_y: 60`:
+- A dock calibrated at `Y=12` (bolts at the dock bar): accepted.
+- A dock at `Y=60`: accepted (inclusive).
+- A dock at `Y=60.5` or `Y=250`: refused with the safety error.
+
+**Changing it.**
+- **Increase it** (say to `90`) when your dock bar sits deeper into the printer, for example docks mounted further back on the frame, or a printer whose Y axis is short so the front half is too tight. More dock positions are accepted, so the safety margin shrinks.
+- **Decrease it** (say to `30`) to tighten the zone to just where your docks really are. A dock measured or typed even a little too far back is then caught.
+
+A good value is your real dock Y plus a few millimetres. `dock_extra_y` moves toward the front (smaller Y), so it never pushes a dock out of the zone; the plugin only checks that `dock_y - dock_extra_y` stays above the Y axis minimum.
+
+```ini
+# EXAMPLE - [dragons_den] in dragons-den/dragonsnest.cfg
+front_dock_max_y: 60
+```
+
+## Dock depth: `dock_extra_y`
+
+The calibration wizard stores the **entry point**: the toolhead position where the tops of the hotend's bolt heads sit **flush with the dock entry holes**, centered on them. You jog to that point and stop; you don't push the hotend into the dock.
+
+`dock_extra_y` (mm, default `0`) is how much further the toolhead then moves `-Y` (toward the front) to seat the bolts fully inside the dock. When docking:
+
+1. approach at `dock_y + clear_y_dist`
+2. move `-Y` to the entry point `dock_y` (bolts flush)
+3. move on to `dock_y - dock_extra_y` (bolts seated)
+4. slide X by `dock_x_travel`, retract `lock_retract_dist` to unlock
+5. pull back `+Y` to `dock_y + clear_y_dist`
+
+Picking a hotend up goes straight in to the seated depth, `dock_y - dock_extra_y`, locks, slides X back and pulls out. The slow verification dock (`DD_TEST_DOCK`, wizard step 4) uses the same moves at `verify_speed`.
+
+```ini
+# EXAMPLE - bolts need 2 mm more after the flush point
+[dragons_den]
+dock_extra_y: 2.0
+```
+
+Start with `0` and raise it in small steps while watching `DD_TEST_DOCK`. It applies after a Klipper restart (set it in Settings → Toolhead or with `DD_SET_CONFIG DOCK_EXTRA_Y=2`). The calibrated dock positions stay valid when you change it.
+
 ## `printer.cfg` and `moonraker.conf` setup
 
 ### `printer.cfg` (example)
@@ -419,11 +476,13 @@ Mainsail runs no custom JavaScript, so the panel is its own page, served by the 
 
 ![Whole panel](images/panel-overview.png)
 
-The default order: **Attached Tool** and **Sensors** side by side on the top row, then Tool Control, Hotends, **Hotend Hardware**, Dock Calibration, Offset Calibration, Settings and Console. The gear in the header changes the order (see [Dashboard settings](#dashboard-settings)). While a wizard or the paper test waits for you, its card is shown first.
+The default layout: **Attached Tool**, **Sensors** and **Tool Control** as three compact cards on the top row, then Hotends across the full width, then Dock Calibration, Offset Calibration and Console. Cards stack like masonry: each takes the height of its content and the next card moves up into the space below a shorter one, so there are no gaps and nothing overlaps. The number of columns follows the window width (one card column per ~300 px, up to four). While a wizard or the paper test waits for you, its card is shown first, across the full width.
+
+The `[dragons_den]` options and each hotend's hardware are in the **Settings** drawer (the gear); see [Settings](#settings).
 
 ### Header
 
-The **← Mainsail** button, chips for the Klipper state, the active tool (with its color dot) and the homed axes, and the **gear** that opens the dashboard settings. It follows Mainsail's light theme too:
+The **← Mainsail** button; chips for the Klipper state, the active tool (with its color dot) and the homed axes; the **pencil** that switches [Edit Layout](#edit-layout-move-and-resize-cards) on and off; and the **gear** that opens [Settings](#settings). The panel follows Mainsail's light theme too:
 
 ![Light theme](images/panel-light.png)
 
@@ -433,7 +492,7 @@ The **← Mainsail** button, chips for the Klipper state, the active tool (with 
 
 A compact card, top left:
 
-- **Indicator:** the attached tool with its color dot (`● T1`), `None`, `Detached` (lost during a print) or `Error` (the sensors can't identify the hotend, or contradict the active tool).
+- **Indicator:** the nozzle icon, the hotend's color dot and a badge with the attached tool (`T0`..`Tn`), `None`, `Detached` (lost during a print) or `Error` (the sensors can't identify the hotend, or contradict the active tool). Next to it, or below it in a narrow card, the status text.
 - **Heater and fan chips:** the attached hotend's heater with temperature / target, and its heater fan with speed.
 
 The sensor states moved to the Sensors card next to it.
@@ -455,7 +514,7 @@ Every sensor slot, top right:
 - **Toolhead Sensor**, **T0 dock**..**Tn dock** (with the hotend's color dot), then any filament sensors and the probe. Each row shows the pin and the live state: `Detected` (triggered), `Not Detected` (open), `Disabled`, or `Not Configured` (greyed out: no pin set, so you can see the free slots).
 - **Query Sensors** runs `DD_QUERY_SENSORS`, which prints the same list in the console.
 - **Switches:** one per configured sensor. For the toolhead and dock sensors the switch saves `toolhead_sensor_enabled` / `dock_sensor_enabled` to `dragonsnest.cfg` (`DD_SET_CONFIG`), and applies after a Klipper restart; the card says so while a change is pending. Filament sensor switches use Klipper's `SET_FILAMENT_SENSOR` and apply at once (not saved). The probe has no switch.
-- To add a sensor, set its pin: the toolhead pin in Settings, a dock pin in Hotend Hardware.
+- To add a sensor, set its pin: the toolhead pin in Settings → Toolhead, a dock pin in Settings → `Tn`.
 
 ### Wizard
 
@@ -483,19 +542,6 @@ Shown while Klipper's manual probe is active (`DD_PAPER_TEST`, sexball Z). It sh
 
 ![Override alert](images/card-conflicts.png)
 
-### Hotend Hardware
-
-![Hotend Hardware card](images/card-hardware.png)
-
-Its own card, placed before Dock Calibration. Pick a hotend to see which sections it uses (here `[extruder1]`, `[heater_fan hotend_fan1]`, `[dd_tool T1]`) and edit:
-
-- **Heater & thermistor:** heater pin, `sensor_type`, `sensor_pin`, max power, max temp, `min_extrude_temp`
-- **PID:** `Kp`, `Ki`, `Kd`, or **PID Tune** at a target temperature (`DD_PID_CALIBRATE`, result saved to the heater section)
-- **Hotend fan:** fan pin, `heater_temp`, max power
-- **Tool:** pressure advance, smooth time, dock sensor pin
-
-**Save hotend to dragonsnest.cfg** sends only the fields you changed (`DD_SET_HOTEND`). **Reset** reloads them from the file.
-
 ### Tool Control & Status
 
 ![Tool Control card](images/card-tools.png)
@@ -503,7 +549,7 @@ Its own card, placed before Dock Calibration. Pick a hotend to see which section
 - **Tool buttons:** `● T0`..`● Tn` change tool; the active one is highlighted.
 - **Dock Active Tool** parks the hotend (`DD_SELECT_TOOL TOOL=-1`). **Home All** runs `G28`; **Report Status** runs `DD_STATUS`.
 - **Position:** the live toolhead position.
-- **Table:** for each tool, its dock sensor state, dock coordinates and offset (T0 is the reference).
+- **Table:** for each tool, its dock sensor state, dock X, Y and offset X, Y, Z (T0 is the reference). Edit them in Settings → `Tn`.
 - **Attached tool (no motion):** tells the plugin which hotend is attached without moving (`DD_SET_ACTIVE_TOOL`).
 
 ### Dock Calibration
@@ -511,7 +557,7 @@ Its own card, placed before Dock Calibration. Pick a hotend to see which section
 ![Dock Calibration card](images/card-docks.png)
 
 - **Calibrate All Docks** runs the wizard for every tool. **Calibrate T0..Tn** calibrates one dock (`DD_CALIBRATE_DOCKS TOOL=n SINGLE=1`).
-- **Test Slow Dock** docks the active tool at `verify_speed` (`DD_TEST_DOCK`).
+- **Test Slow Dock** docks the active tool at `verify_speed` (`DD_TEST_DOCK`), including the `dock_extra_y` push.
 - The last line shows the front-dock limit and the `+Y` clearance.
 
 ### Offset Calibration
@@ -526,27 +572,60 @@ Its own card, placed before Dock Calibration. Pick a hotend to see which section
 
   For sexball and eddy, the card shows that probe's instructions instead.
 
-### Settings & Persistence
-
-![Settings card](images/card-settings.png)
-
-- **Common options:** `tool_count`, `kinematics_type`, `dock_x_travel`, `lock_retract_dist`, `clear_y_dist`, `front_dock_max_y`, `probe_start_z`, `probe_type`.
-- **Sensors:** `toolhead_sensor_pin`; the **Enable Dock Sensors** switch, which saves at once; and each tool's dock sensor pin, shown while the switch is on.
-- **Probe options:** only the selected probe's.
-- **Saving:** **Save to dragonsnest.cfg** writes the visible fields (`DD_SET_CONFIG`). **Revert** reloads them. Values saved but not yet applied stay shown, and the **Restart Klipper** banner appears in Tool Control.
-
 ### Console
 
 The last G-code commands and responses (Moonraker's G-code store).
 
-### Dashboard settings
+### Edit Layout: move and resize cards
 
-The **gear** in the header opens this drawer:
+Click the **pencil** in the top bar. It gets a highlighted outline while Edit Layout is on; click it again to finish.
 
-![Dashboard settings](images/dashboard-settings.png)
+![Edit Layout](images/panel-edit-layout.png)
 
-- **Dashboard layout:** drag the blocks in the list, or use ▲ / ▼, to change the order of the cards. Switch on **Edit Layout** to drag the cards themselves by their title bar on the dashboard. The order is saved in this browser (`localStorage`), so each computer or tablet keeps its own; new cards from a later version are added in their default place. **Reset Default Layout** goes back to the default order.
-- **Hotend colors:** a color picker and quick presets (Red, Green, Black, Purple, Blue, Orange, Yellow, White) for each hotend, and **Clear**. See [Hotend colors](#hotend-colors).
+While it is on, every card has a dashed outline and its title bar shows:
+- **Move:** drag the card by its title bar onto another card; it takes that card's place.
+- **Width:** `◀` / `▶` make it one column narrower or wider (1 to 4 columns, capped at the columns the window has).
+- **Height:** `▼` makes it taller in 80 px steps; `▲` shorter, back to `auto` (fit the content). A card with a fixed height scrolls inside.
+- **Corner handle** (bottom right): drag to set width and height in one go.
+- The current size shows as `width×height`, e.g. `2×auto` or `1×6`.
+
+When a card grows, the cards below move down to make room, and smaller cards fill the gaps beside it.
+
+**Saving.** Each change is saved to `dragonsnest.cfg` as `panel_layout` in `[dragons_den]` (`DD_SAVE_LAYOUT`, no restart), so every browser shows the same layout; the browser keeps a cached copy for a fast start. **Reset Layout** in Settings → Layout goes back to the default.
+
+```ini
+# EXAMPLE - written by the panel: card:width:height (height 0 = auto)
+[dragons_den]
+panel_layout: indicator:1:0,sensors:1:0,tools:1:0,hotends:3:0,docks:1:0,offsets:2:6,console:2:0
+```
+
+### Settings
+
+The **gear** in the top bar opens the Settings drawer. Its tabs:
+
+**Layout:** the cards in order, with `▲` / `▼` and drag-and-drop to reorder them, their sizes, and **Reset Layout**.
+
+![Settings: Layout](images/settings-layout.png)
+
+**Toolhead:** the toolhead settings and persistence, i.e. the `[dragons_den]` options:
+- **Common options:** `tool_count`, `kinematics_type`, `dock_x_travel`, `lock_retract_dist`, `clear_y_dist`, `dock_extra_y`, `front_dock_max_y`, `probe_start_z`, `probe_type`.
+- **Sensors:** `toolhead_sensor_pin`; the **Enable Dock Sensors** switch, which saves at once; and each tool's dock sensor pin, shown while the switch is on.
+- **Probe options:** only the selected probe's.
+- **Save to dragonsnest.cfg** writes the visible fields (`DD_SET_CONFIG`). **Revert** reloads them. Values saved but not yet applied stay shown, and the **Restart Klipper** banner appears in Tool Control.
+
+![Settings: Toolhead](images/settings-toolhead.png)
+
+**`T0`..`Tn`:** one tab per hotend, with its color dot. The top line shows the sections it uses (here `[extruder1]`, `[heater_fan hotend_fan1]`, `[dd_tool T1]`):
+- **Color:** picker, presets (Red, Green, Black, Purple, Blue, Orange, Yellow, White) and **Clear**. See [Hotend colors](#hotend-colors).
+- **Dock entry point:** X, Y (and Z on a floating gantry). **Save dock** sends `DD_SET_DOCK` (front-zone checked); **Calibrate** runs the wizard for this dock.
+- **Offset from T0:** X, Y, Z. **Save offset** sends `DD_SET_OFFSET`; **Calibrate** runs the offset wizard. T0 is the reference and has none.
+- **Heater & thermistor:** heater pin, `sensor_type`, `sensor_pin`, max power, max temp, `min_extrude_temp`.
+- **PID:** `Kp`, `Ki`, `Kd`, or **PID Tune** at a target temperature (`DD_PID_CALIBRATE`, result saved to the heater section).
+- **Hotend fan:** fan pin, `heater_temp`, max power.
+- **Tool:** pressure advance, smooth time, dock sensor pin.
+- **Save hotend to dragonsnest.cfg** sends only the hardware fields you changed (`DD_SET_HOTEND`). **Reset** reloads them.
+
+![Settings: hotend T1](images/settings-hotend.png)
 
 ### Sidebar entry missing
 
@@ -569,12 +648,13 @@ Fluidd has no sidebar extension mechanism. Open the panel URL directly, or use t
 Give each hotend the color of the filament it is loaded with. The color shows as a dot before the tool number: `● T0`, `● T1`, ...
 
 - **In the panel:** the attached tool, the header chip, the tool buttons, and the Hotends, Tool Control and Sensors tables.
+- **Set it** in Settings → `Tn` → Color.
 - **On Mainsail's dashboard:** the tool buttons in Mainsail's Extruder panel get the same dot, and the active tool is highlighted. Mainsail builds those buttons from `T<n>` commands and reads the dot from `printer["gcode_macro T<n>"].color`, so the plugin publishes a small status object of that name next to each native `T<n>` command (`color`: hex without `#`, `active`: the attached tool). No Mainsail add-on or JavaScript is needed, and it updates within a second of a change. `mainsail_tool_colors: False` turns this off. If you use your own `[gcode_macro T<n>]` (`register_t_commands: False`), add `variable_color: ""` and `variable_active: False` to them and the plugin keeps those variables up to date.
 
-Set a color in the panel (gear → Hotend colors), or with G-code. G-code ends a command at `#`, so write the hex value without it, or use a name:
+Colors are hex `RRGGBB` **without `#`**. Klipper reads ` #` as the start of a comment, so `color: #1E88E5` in a config file would be read as an empty value, and G-code drops everything from `#` on. The plugin strips a leading `#` you type, saves the bare value, and the panel adds the `#` back only for display.
 
 ```
-DD_SET_HOTEND TOOL=1 COLOR=1e88e5
+DD_SET_HOTEND TOOL=1 COLOR=1E88E5
 DD_SET_HOTEND TOOL=2 COLOR=orange
 DD_SET_HOTEND TOOL=2 COLOR=none        ; remove it
 ```
@@ -584,10 +664,10 @@ Names: `red`, `green`, `black`, `purple`, `blue`, `orange`, `yellow`, `white`. T
 ```ini
 # EXAMPLE
 [dd_tool T1]
-color: "#1e88e5"
+color: 1E88E5
 ```
 
-Keep the quotes in the file: Klipper reads ` #` (a space, then `#`) as the start of a comment.
+Files from the previous version with `color: "#1e88e5"` still load and are rewritten without the `#` on the next change.
 
 ## First-run calibration
 
@@ -598,20 +678,20 @@ Home and test basic motion before you start. Calibrate docks first, then offsets
 A prompt opens for each tool, starting at T0 (`TOOL=n` starts at another tool):
 
 1. Attach `Ti` to the toolhead by hand.
-2. Jog with the prompt buttons, or press **Motors off** and push the toolhead by hand, until the bolt heads sit centered in the dock entry hole.
+2. Jog with the prompt buttons, or press **Motors off** and push the toolhead by hand, until the **tops of the bolt heads sit flush with the dock entry holes**, centered on them. Stop there: don't push the hotend into the dock. Docking adds `dock_extra_y` to seat it (see [Dock depth](#dock-depth-dock_extra_y)).
    - Align X and Y on a fixed gantry; X, Y and Z on a floating gantry.
    - Jogging works before homing: the plugin assumes mid-travel and measures the real position afterwards.
 3. Press **Accept**.
    - The toolhead pulls back `clear_y_dist` in `+Y` (out of the front dock), then homes `Y`, `X` (and `Z` on a floating gantry).
    - The plugin counts the motor steps of that whole trip, works out the absolute dock position and saves it to `[dd_tool Ti]`.
-   - A position in the rear half of the bed (or above `front_dock_max_y`) is rejected and not saved. Re-position and press Accept again.
+   - A position outside the [front dock zone](#front-dock-zone-front_dock_max_y) (the rear half of the bed, or above `front_dock_max_y`) is rejected and not saved. Re-position and press Accept again.
 
    **Motor skips corrupt the step count. If anything skips or crashes, restart the sequence.**
 4. **Run slow verification dock?**
    - **Yes:** at `verify_speed` the toolhead:
      1. moves to the approach point `dock_y + clear_y_dist`
-     2. enters the dock moving `-Y`
-     3. slides X by `dock_x_travel`
+     2. enters the dock moving `-Y` to the entry point
+     3. moves on `dock_extra_y` to seat the bolts, then slides X by `dock_x_travel`
      4. retracts `lock_retract_dist` to unlock
      5. pulls back `+Y`, leaving the tool in its dock
    - **No:** dock the tool by hand.
@@ -658,7 +738,9 @@ Every nozzle tests the same bed spot, because the tool's XY offset is applied wh
 | `dock_x_travel` | `-5.0` | X slide into the dock (undock uses the opposite sign) |
 | `lock_retract_dist` | `3.0` | Extruder retract to unlock / extrude to lock |
 | `clear_y_dist` | `70.0` | Pull-back clearance: the approach point is `dock_y + clear_y_dist` (`+Y`, toward the print area) |
-| `front_dock_max_y` | middle of Y travel | Highest allowed dock Y (inclusive) |
+| `front_dock_max_y` | middle of Y travel | Highest allowed dock Y (inclusive): the [front dock zone](#front-dock-zone-front_dock_max_y) |
+| `dock_extra_y` | `0` | Extra `-Y` travel past the calibrated entry point to seat the bolts ([details](#dock-depth-dock_extra_y)) |
+| `panel_layout` | (none) | Panel dashboard layout, written by the panel (`DD_SAVE_LAYOUT`) |
 | `travel_speed` / `dock_speed` / `verify_speed` | `150` / `50` / `10` | mm/s |
 | `z_speed` / `jog_speed` / `lock_speed` | `15` / `50` / `20` | mm/s |
 | `z_hop` | `5` | Z lift before a tool change and before calibration homing |
@@ -700,7 +782,7 @@ Every nozzle tests the same bed spot, because the tool's XY offset is applied wh
 | `fan` | `hotend_fan` (T0) / `hotend_fan<n>` when defined | `[heater_fan <name>]` of this hotend; must watch its heater |
 | `dock_sensor_pin` | (none) | Switch triggered while this hotend sits in its dock |
 | `dock_sensor_enabled` | `True` | `False` keeps the pin but doesn't read this dock's sensor |
-| `color` | (none) | Hotend color, `"#rrggbb"` (quoted), shown as a dot before the tool number |
+| `color` | (none) | Hotend color, hex `RRGGBB` without `#`, shown as a dot before the tool number |
 | `dock_x` / `dock_y` / `dock_z` | (written) | Dock entry point, written by `DD_CALIBRATE_DOCKS` (`dock_z` on a floating gantry only) |
 | `offset_x` / `offset_y` / `offset_z` | (written) | XYZ offset from T0 (0 for T0) |
 | `pressure_advance` / `pressure_advance_smooth_time` | shared extruder's values | Applied with `SET_PRESSURE_ADVANCE` on pickup (`smooth_time` is the older name) |
@@ -721,8 +803,10 @@ Every nozzle tests the same bed spot, because the tool's XY offset is applied wh
 | `DD_PAPER_TEST [TOOL=n]` | Z-only offset by manual paper test (T0 first) |
 | `DD_CAMERA_SAVE` | Save during usb_camera calibration |
 | `DD_SET_CONFIG [OPTION=value ...]` | Write `[dragons_den]` options to `dragonsnest.cfg` (restart to apply), e.g. `DD_SET_CONFIG PROBE_TYPE=eddy EDDY_XY_TARGET=120,130` or `DD_SET_CONFIG DOCK_SENSORS_ENABLED=False DOCK_SENSOR_PIN_T0=none`. Single sensors: `TOOLHEAD_SENSOR_ENABLED`, `DOCK_SENSOR_T<n>_ENABLED`. `=none` unsets an optional value |
+| `DD_SET_DOCK TOOL=n X= Y= [Z=]` | Set a dock entry point by hand (checked against `front_dock_max_y`); omitted axes keep their value |
+| `DD_SAVE_LAYOUT LAYOUT=...` | Save the panel layout (`card:width:height,...`; `LAYOUT=none` resets it); no restart |
 | `DD_QUERY_SENSORS [PROBE=1]` | Print every sensor slot: toolhead, docks, filament sensors, probe, as `Detected` / `Not Detected` / `disabled` / `not configured` |
-| `DD_SET_HOTEND TOOL=n [...]` | Change a hotend and save it to its sections. Parameters: `COLOR` (hex without `#`, a name, or `none`), `HEATER`, `FAN`, `DOCK_SENSOR_PIN`, `PRESSURE_ADVANCE`, `PRESSURE_ADVANCE_SMOOTH_TIME`, `RETRACT_LENGTH`, `RETRACT_SPEED`, `UNRETRACT_EXTRA_LENGTH`, `UNRETRACT_SPEED`, `STANDBY_TEMP`, `HEATER_PIN`, `SENSOR_TYPE`, `SENSOR_PIN`, `MIN_TEMP`, `MAX_TEMP`, `MAX_POWER`, `MIN_EXTRUDE_TEMP`, `CONTROL`, `PID_KP`, `PID_KI`, `PID_KD`, `NOZZLE_DIAMETER`, `FILAMENT_DIAMETER`, `FAN_PIN`, `FAN_MAX_POWER`, `FAN_HEATER_TEMP`. Quote values with spaces: `SENSOR_TYPE="Generic 3950"`. `DD_SET_TOOL_PARAMS` is the older name |
+| `DD_SET_HOTEND TOOL=n [...]` | Change a hotend and save it to its sections. Parameters: `COLOR` (hex `RRGGBB` without `#`, a name, or `none`), `HEATER`, `FAN`, `DOCK_SENSOR_PIN`, `PRESSURE_ADVANCE`, `PRESSURE_ADVANCE_SMOOTH_TIME`, `RETRACT_LENGTH`, `RETRACT_SPEED`, `UNRETRACT_EXTRA_LENGTH`, `UNRETRACT_SPEED`, `STANDBY_TEMP`, `HEATER_PIN`, `SENSOR_TYPE`, `SENSOR_PIN`, `MIN_TEMP`, `MAX_TEMP`, `MAX_POWER`, `MIN_EXTRUDE_TEMP`, `CONTROL`, `PID_KP`, `PID_KI`, `PID_KD`, `NOZZLE_DIAMETER`, `FILAMENT_DIAMETER`, `FAN_PIN`, `FAN_MAX_POWER`, `FAN_HEATER_TEMP`. Quote values with spaces: `SENSOR_TYPE="Generic 3950"`. `DD_SET_TOOL_PARAMS` is the older name |
 | `DD_PID_CALIBRATE TOOL=n TARGET=t` | `PID_CALIBRATE` the hotend's heater and save the result to its heater section |
 | `DD_JOG [X=] [Y=] [Z=]` / `DD_JOG_STEP STEP=` | Wizard jogging |
 | `DD_STATUS` | Print docks, offsets, active tool, sensor states, the config file and any overridden values |
@@ -764,7 +848,9 @@ Errors appear in the console prefixed with `Dragons Den:`. Klipper config errors
 |---|---|---|
 | `home XYZ first (G28)` (lists the axes that aren't homed) | Tool change before homing | `G28` |
 | `dock for T1 is not calibrated` | No dock coordinates | `DD_CALIBRATE_DOCKS TOOL=1 SINGLE=1` |
-| `T1 dock Y=290.000 is not on the front dock bar ...` | A saved or measured dock is in the rear half | Recalibrate with the toolhead at the front dock; set `front_dock_max_y` if your docks sit further back |
+| `T1 dock Y=290.000 is not on the front dock bar ...` | A saved, set or measured dock is outside the front dock zone | Recalibrate with the toolhead at the front dock; raise `front_dock_max_y` if your docks really sit further back ([details](#front-dock-zone-front_dock_max_y)) |
+| `T1 dock Y=1.000 minus dock_extra_y 2 is -1.000, beyond the Y minimum ...` | `dock_extra_y` would drive past the Y axis minimum | Lower `dock_extra_y`, or recalibrate the dock |
+| Hotend not fully seated / lock slide catches | Entry point calibrated with bolts flush, but `dock_extra_y` is 0 or too small | Raise `dock_extra_y` in small steps, check with `DD_TEST_DOCK` |
 | `T1 did not dock: the toolhead sensor still reports a hotend ...` | The hotend stayed on the toolhead (dock position, lock not released) | Check the hotend by hand, run `DD_SET_ACTIVE_TOOL`, then `DD_TEST_DOCK` and recalibrate the dock |
 | `T1 did not dock: the T1 dock sensor reports empty` | Hotend fell or the dock sensor is wired or inverted wrongly | Check `DD_STATUS` sensor states; add or remove `!` on the pin |
 | `T1 was not picked up: the toolhead sensor reports no hotend` / `T1 is still in its dock` | Pickup failed (dock position, lock) | Check by hand, `DD_SET_ACTIVE_TOOL`, recalibrate the dock |
@@ -784,7 +870,8 @@ Errors appear in the console prefixed with `Dragons Den:`. Klipper config errors
 | `new heater [extruder2] needs SENSOR_TYPE, SENSOR_PIN` | Creating a hotend without all heater pins | Pass `HEATER_PIN`, `SENSOR_TYPE`, `SENSOR_PIN` |
 | `new [heater_fan hotend_fan2] needs FAN_PIN` | Creating a fan without a pin | Pass `FAN_PIN` |
 | `empty color: write it without '#' (COLOR=ff0000) ...` | `COLOR=#ff0000`: G-code drops everything from `#` on | `COLOR=ff0000` or a name |
-| `invalid color 'x' (expected #RRGGBB or one of ...)` | Not a hex color or known name (also at startup, for `color:` in the file) | `COLOR=1e88e5`; in the file `color: "#1e88e5"` |
+| `invalid color 'x' (expected #RRGGBB or one of ...)` | Not a hex color or known name (also at startup, for `color:` in the file) | `COLOR=1E88E5`; in the file `color: 1E88E5` |
+| A color set in the file doesn't show | `color: #1E88E5`: Klipper reads ` #...` as a comment, so the value is empty | Remove the `#`: `color: 1E88E5` |
 | `PID_CALIBRATE gave no result for [extruder1]` | PID calibration was aborted or failed | Run it again; check heater wiring |
 | Panel / `DD_STATUS`: `[extruder1] pid_kp: dragonsnest.cfg has 22.2 but Klipper runs 30.0 ...` | `printer.cfg` or its `SAVE_CONFIG` block sets the option again | Delete it from `printer.cfg` / the `#*#` block, `RESTART` |
 
@@ -798,11 +885,12 @@ Errors appear in the console prefixed with `Dragons Den:`. Klipper config errors
 | Panel shows *dragons_den not loaded* | `[include dragons-den/dragonsnest.cfg]` missing from `printer.cfg`, or Klipper failed to start (check `klippy.log`) |
 | A saved setting reverts after a restart | It is set again in `printer.cfg`; see the panel's override alert |
 | Camera view is black | Check `camera_url` (crowsnest stream) |
-| A sensor shows `Not Configured` | No pin set: toolhead pin in Settings, dock pin in Hotend Hardware (`DOCK_SENSOR_PIN`) |
+| A sensor shows `Not Configured` | No pin set: toolhead pin in Settings → Toolhead, dock pin in Settings → `Tn` (`DOCK_SENSOR_PIN`) |
 | A sensor switch flips back / no effect | Toolhead and dock switches apply after a Klipper restart (the Sensors card says so while pending) |
 | A sensor reads the wrong way round (`Detected` with no hotend) | Add or remove `!` on its pin |
-| No color dots on Mainsail's tool buttons | Set colors first (gear → Hotend colors); reload Mainsail. Your own `T<n>` macros need `variable_color`; check `mainsail_tool_colors` isn't `False` |
-| The dashboard order is lost | It is kept per browser; clearing site data resets it. **Reset Default Layout** restores the default |
+| No color dots on Mainsail's tool buttons | Set colors first (Settings → `Tn` → Color); reload Mainsail. Your own `T<n>` macros need `variable_color`; check `mainsail_tool_colors` isn't `False` |
+| The dashboard layout is lost | It is saved in `dragonsnest.cfg` (`panel_layout`); check that file is writable. **Reset Layout** restores the default |
+| Pencil does nothing visible | Edit Layout shows outlines and `◀ ▶ ▲ ▼` on each card title; reload the panel after an update |
 
 ### Updates
 

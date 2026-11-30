@@ -41,7 +41,14 @@
   .v-chip.text-error { background: rgba(var(--v-theme-error), .2); color: rgb(var(--v-theme-error)); }
   .v-chip.text-warning { background: rgba(var(--v-theme-warning), .2); color: rgb(var(--v-theme-warning)); }
   .v-chip.text-primary { background: rgba(var(--v-theme-primary), .2); color: rgb(var(--v-theme-primary)); }
-  main { display: grid; gap: 16px; padding: 16px; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); align-items: start; }
+  /* Dashboard: --cols columns (set from the width), 8px rows; each card spans
+     --w columns and --rows rows (its height), so cards stack like masonry
+     and "dense" fills the gaps when a card is moved or resized */
+  main { display: grid; gap: 16px; padding: 16px; grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr));
+         grid-auto-rows: 8px; grid-auto-flow: row dense; align-items: start; }
+  main > .v-card { grid-column: span var(--w, 1); grid-row: span var(--rows, 30); min-width: 0; }
+  main > .v-card.sized { display: flex; flex-direction: column; height: var(--h); }
+  main > .v-card.sized > .v-card-text { flex: 1; overflow: auto; }
   .v-card { background: rgb(var(--v-theme-surface)); border-radius: 4px; overflow: hidden;
             box-shadow: 0 2px 1px -1px rgba(0,0,0,.2), 0 1px 1px 0 rgba(0,0,0,.14), 0 1px 3px 0 rgba(0,0,0,.12); }
   .v-card-title { margin: 0; padding: 8px 14px; font-size: 15px; font-weight: 500; display: flex; align-items: center; gap: 8px;
@@ -49,7 +56,7 @@
                   border-bottom: 1px solid rgba(var(--v-theme-on-surface), var(--v-border-opacity)); }
   .v-card-title .dd-icon { color: rgb(var(--v-theme-primary)); }
   .v-card-text { padding: 12px 14px; }
-  .v-card.wide { grid-column: 1 / -1; }
+  main > .v-card.wide { grid-column: 1 / -1; }
   .v-card.attention { box-shadow: 0 0 0 2px rgb(var(--v-theme-primary)); }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
   .hint { color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity)); font-size: 12px; }
@@ -113,25 +120,32 @@
   .tool-indicator.state-attached .big { color: rgb(var(--v-theme-success)); }
   .tool-indicator.state-detached .big, .tool-indicator.state-unknown .big { color: rgb(var(--v-theme-error)); }
   .tool-indicator.state-none .big { color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity)); }
-  /* Compact attached tool card */
-  #card-indicator .tool-indicator { gap: 12px; align-items: flex-start; }
-  #card-indicator .big { font-size: 32px; min-width: 0; }
+  /* Compact attached tool card: [nozzle][dot][T1 badge] then the text; wraps instead of clipping */
+  #card-indicator .tool-indicator { flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+  #card-indicator .big { font-size: 30px; min-width: 0; flex: none; gap: 8px; white-space: nowrap; }
   #card-indicator .big .dd-icon { width: 28px; height: 28px; }
+  #card-indicator .big .badge { padding: 2px 10px; border-radius: 6px; background: rgba(var(--v-theme-on-surface), .08); line-height: 1.15; }
+  #card-indicator .ti-text { flex: 1 1 180px; min-width: 0; }
+  #card-indicator .ti-text .row { margin: 6px 0 0; }
+  #card-indicator .v-chip { white-space: normal; }
   /* Hotend color dot: "● T1" */
   .dd-dot { display: inline-block; width: .8em; height: .8em; border-radius: 50%; flex: none; vertical-align: -.05em;
             margin-right: .3em; border: 1px solid rgba(var(--v-theme-on-surface), .45); }
   .dd-dot.unset { background: transparent; border-style: dashed; }
-  .big .dd-dot { width: 22px; height: 22px; margin-right: 0; }
+  .big .dd-dot { width: 22px; height: 22px; margin: 0; }
+  #tool-dot:empty { display: none; }
   /* Sensors card */
   .sensor-list td { padding: 5px 6px; }
   .sensor-list tr.off td { opacity: .45; }
   .sensor-list .pin { font-size: 11px; opacity: .6; margin-left: 4px; }
   .sensor-list td.sw { width: 52px; text-align: right; }
+  .sensor-list .v-chip { white-space: normal; }
+  .v-card-title { flex-wrap: wrap; }
   /* Header gear + settings drawer */
   .v-btn.icon { padding: 6px; border-radius: 50%; box-shadow: none; background: transparent; }
   .v-btn.icon .dd-icon { width: 22px; height: 22px; }
   #drawer-scrim { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 4; }
-  #drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(380px, 100%); z-index: 5; overflow: auto;
+  #drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(640px, 100%); z-index: 5; overflow: auto;
             background: rgb(var(--v-theme-surface)); box-shadow: -4px 0 16px rgba(0,0,0,.4); }
   #drawer .v-card-text { padding: 12px 16px; }
   .layout-list { list-style: none; margin: 8px 0; padding: 0; }
@@ -145,16 +159,33 @@
   .color-row input[type=color] { width: 36px; height: 28px; padding: 0; border: 0; background: none; }
   .swatch { width: 20px; height: 20px; border-radius: 50%; cursor: pointer; padding: 0;
             border: 1px solid rgba(var(--v-theme-on-surface), .45); }
-  /* Edit Layout mode: cards are dragged by their title bar */
-  main.editing > .v-card[data-block] { outline: 1px dashed rgba(var(--v-theme-primary), .8); }
+  /* Settings tabs */
+  .tabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 0 12px; border-bottom: 1px solid rgba(var(--v-theme-on-surface), var(--v-border-opacity)); }
+  .tabs span { display: contents; }
+  .tab { background: none; border: 0; border-bottom: 2px solid transparent; color: inherit; font: inherit; font-size: 13px;
+         font-weight: 500; padding: 8px 12px; cursor: pointer; display: inline-flex; align-items: center; opacity: .75; }
+  .tab.active { border-bottom-color: rgb(var(--v-theme-primary)); color: rgb(var(--v-theme-primary)); opacity: 1; }
+  .xyz { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .xyz label { margin: 2px 0; }
+  /* Top-bar pencil: outlined while Edit Layout is on */
+  #edit-btn[aria-pressed="true"] { box-shadow: 0 0 0 2px rgb(var(--v-theme-primary)); color: rgb(var(--v-theme-primary));
+                                   background: rgba(var(--v-theme-primary), .15); }
+  /* Edit Layout mode: drag cards by their title bar, resize with the controls or the corner */
+  .layout-ctl, .rs-handle { display: none; }
+  main.editing > .v-card[data-block] { outline: 1px dashed rgba(var(--v-theme-primary), .8); position: relative; }
   main.editing > .v-card[data-block] > .v-card-title { cursor: grab; background: rgba(var(--v-theme-primary), .15); }
-  main.editing > .v-card[data-block] > .v-card-title::after { content: '⠿ drag'; margin-left: auto; font-size: 12px; opacity: .7; }
+  main.editing .layout-ctl { display: inline-flex; gap: 3px; margin-left: auto; align-items: center; font-size: 11px; }
+  .layout-ctl button { border: 0; border-radius: 3px; padding: 1px 6px; font: inherit; cursor: pointer;
+                       background: rgba(var(--v-theme-on-surface), .15); color: inherit; }
+  .layout-ctl .size { opacity: .7; margin: 0 4px; }
+  main.editing .rs-handle { display: block; position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; cursor: nwse-resize;
+                            background: linear-gradient(135deg, transparent 50%, rgb(var(--v-theme-primary)) 50%); z-index: 1; }
 </style>
 <!-- The user's Mainsail theme overrides apply here too -->
 <link rel="stylesheet" href="/server/files/config/.theme/custom.css">
 </head>
 <body>
-<svg style="display:none"><symbol id="dd-nozzle" viewBox="0 0 24 24"><path d="M7,2H17V8H19V13H16.5L13,17H11L7.5,13H5V8H7V2M10,22H2V20H10A1,1 0 0,0 11,19V18H13V19A3,3 0 0,1 10,22Z"/></symbol><symbol id="dd-gear" viewBox="0 0 24 24"><path d="M12,15.5A3.5,3.5 0 0,1 8.5,12A3.5,3.5 0 0,1 12,8.5A3.5,3.5 0 0,1 15.5,12A3.5,3.5 0 0,1 12,15.5M19.43,12.97C19.47,12.65 19.5,12.33 19.5,12C19.5,11.67 19.47,11.34 19.43,11L21.54,9.37C21.73,9.22 21.78,8.95 21.66,8.73L19.66,5.27C19.54,5.05 19.27,4.96 19.05,5.05L16.56,6.05C16.04,5.66 15.5,5.32 14.87,5.07L14.5,2.42C14.46,2.18 14.25,2 14,2H10C9.75,2 9.54,2.18 9.5,2.42L9.13,5.07C8.5,5.32 7.96,5.66 7.44,6.05L4.95,5.05C4.73,4.96 4.46,5.05 4.34,5.27L2.34,8.73C2.21,8.95 2.27,9.22 2.46,9.37L4.57,11C4.53,11.34 4.5,11.67 4.5,12C4.5,12.33 4.53,12.65 4.57,12.97L2.46,14.63C2.27,14.78 2.21,15.05 2.34,15.27L4.34,18.73C4.46,18.95 4.73,19.03 4.95,18.95L7.44,17.94C7.96,18.34 8.5,18.68 9.13,18.93L9.5,21.58C9.54,21.82 9.75,22 10,22H14C14.25,22 14.46,21.82 14.5,21.58L14.87,18.93C15.5,18.67 16.04,18.34 16.56,17.94L19.05,18.95C19.27,19.03 19.54,18.95 19.66,18.73L21.66,15.27C21.78,15.05 21.73,14.78 21.54,14.63L19.43,12.97Z"/></symbol></svg>
+<svg style="display:none"><symbol id="dd-nozzle" viewBox="0 0 24 24"><path d="M7,2H17V8H19V13H16.5L13,17H11L7.5,13H5V8H7V2M10,22H2V20H10A1,1 0 0,0 11,19V18H13V19A3,3 0 0,1 10,22Z"/></symbol><symbol id="dd-gear" viewBox="0 0 24 24"><path d="M12,15.5A3.5,3.5 0 0,1 8.5,12A3.5,3.5 0 0,1 12,8.5A3.5,3.5 0 0,1 15.5,12A3.5,3.5 0 0,1 12,15.5M19.43,12.97C19.47,12.65 19.5,12.33 19.5,12C19.5,11.67 19.47,11.34 19.43,11L21.54,9.37C21.73,9.22 21.78,8.95 21.66,8.73L19.66,5.27C19.54,5.05 19.27,4.96 19.05,5.05L16.56,6.05C16.04,5.66 15.5,5.32 14.87,5.07L14.5,2.42C14.46,2.18 14.25,2 14,2H10C9.75,2 9.54,2.18 9.5,2.42L9.13,5.07C8.5,5.32 7.96,5.66 7.44,6.05L4.95,5.05C4.73,4.96 4.46,5.05 4.34,5.27L2.34,8.73C2.21,8.95 2.27,9.22 2.46,9.37L4.57,11C4.53,11.34 4.5,11.67 4.5,12C4.5,12.33 4.53,12.65 4.57,12.97L2.46,14.63C2.27,14.78 2.21,15.05 2.34,15.27L4.34,18.73C4.46,18.95 4.73,19.03 4.95,18.95L7.44,17.94C7.96,18.34 8.5,18.68 9.13,18.93L9.5,21.58C9.54,21.82 9.75,22 10,22H14C14.25,22 14.46,21.82 14.5,21.58L14.87,18.93C15.5,18.67 16.04,18.34 16.56,17.94L19.05,18.95C19.27,19.03 19.54,18.95 19.66,18.73L21.66,15.27C21.78,15.05 21.73,14.78 21.54,14.63L19.43,12.97Z"/></symbol><symbol id="dd-pencil" viewBox="0 0 24 24"><path d="M20.71,7.04C21.1,6.65 21.1,6 20.71,5.63L18.37,3.29C18,2.9 17.35,2.9 16.96,3.29L15.12,5.12L18.87,8.87M3,17.25V21H6.75L17.81,9.93L14.06,6.18L3,17.25Z"/></symbol></svg>
 <header class="v-app-bar">
   <a class="v-btn v-btn--outlined" href="/">&larr; Mainsail</a>
   <h1><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Dragons Den</h1>
@@ -164,84 +195,103 @@
     <span class="v-chip" id="chip-homed">Homed: ?</span>
     <span class="v-chip text-primary hidden" id="chip-busy">Running…</span>
   </div>
-  <button class="v-btn icon" id="settings-btn" title="Dashboard settings" aria-label="Dashboard settings">
+  <button class="v-btn icon" id="edit-btn" title="Edit layout: move and resize the cards" aria-label="Edit layout" aria-pressed="false">
+    <svg class="dd-icon"><use href="#dd-pencil"/></svg></button>
+  <button class="v-btn icon" id="settings-btn" title="Settings" aria-label="Settings">
     <svg class="dd-icon"><use href="#dd-gear"/></svg></button>
 </header>
 
-<!-- Dashboard settings: layout order (this browser) and hotend colors (dragonsnest.cfg) -->
+<!-- Settings: layout, toolhead options ([dragons_den]) and one tab per hotend -->
 <div id="drawer-scrim" class="hidden"></div>
-<aside id="drawer" class="hidden" aria-label="Dashboard settings">
-  <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-gear"/></svg>Dashboard Settings
+<aside id="drawer" class="hidden" aria-label="Settings">
+  <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-gear"/></svg>Settings
     <button class="v-btn icon" id="drawer-close" style="margin-left:auto" aria-label="Close">✕</button></h2>
+  <nav class="tabs" id="drawer-tabs" role="tablist">
+    <button class="tab" data-tab="layout" role="tab">Layout</button>
+    <button class="tab" data-tab="toolhead" role="tab">Toolhead</button>
+    <span id="hotend-tabs"></span>
+  </nav>
   <div class="v-card-text">
-    <div class="subhead" style="margin-top:0">Dashboard layout</div>
-    <label class="field">Edit Layout <input type="checkbox" class="v-switch" id="edit-layout"></label>
-    <div class="hint">Drag the blocks here, or drag the cards by their title bar while Edit Layout is on. The order is kept in this browser.</div>
-    <ol class="layout-list" id="layout-list"></ol>
-    <button class="v-btn" id="layout-reset">Reset Default Layout</button>
-    <div class="subhead">Hotend colors</div>
-    <div class="hint">The dot shown before each tool, here and on Mainsail's dashboard tool buttons. Saved as <code>color:</code> in each <code>[dd_tool Tn]</code> section.</div>
-    <div id="color-rows"></div>
-  </div>
-</aside>
-
-<main>
-  <!-- Wizard prompt / manual probe: always first while active (moved here by the layout code) -->
-  <!-- Live attached tool (compact, top row left) -->
-  <section class="v-card" id="card-indicator" data-block="Attached Tool">
-    <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Attached Tool</h2>
-    <div class="v-card-text">
-      <div class="tool-indicator state-none" id="tool-indicator">
-        <div class="big"><svg class="dd-icon"><use href="#dd-nozzle"/></svg><span id="tool-big">?</span></div>
-        <div>
-          <div id="tool-desc">Waiting for Klipper…</div>
-          <div class="row" id="active-hotend"></div>
-          <!-- Without dock sensors a hand swap cannot be identified: set it here -->
-          <div class="row hidden" id="override-row">
-            <span class="hint">Active Tool Override:</span>
-            <select id="override-tool" style="width:auto"></select>
-            <button class="v-btn bg-primary" id="override-btn">Set</button>
-          </div>
+    <div data-pane="layout">
+      <div class="hint">Turn on the pencil in the top bar to drag cards by their title bar and resize them (◀ ▶ width, ▲ ▼ height, or drag the corner). The layout is saved to dragonsnest.cfg (<code>panel_layout</code>) and cached in this browser.</div>
+      <ol class="layout-list" id="layout-list"></ol>
+      <button class="v-btn" id="layout-reset">Reset Layout</button>
+    </div>
+    <div data-pane="toolhead" class="hidden">
+      <div class="hint" style="margin-bottom:6px">Toolhead &amp; persistence: the <code>[dragons_den]</code> options. Saved to dragonsnest.cfg; Klipper applies them after a restart.</div>
+      <form id="settings" novalidate>
+        <label class="field">tool_count <input name="tool_count" type="number" min="1" max="32" step="1"></label>
+        <label class="field">kinematics_type
+          <select name="kinematics_type"><option>fixed_gantry</option><option>floating_gantry</option></select></label>
+        <label class="field">dock_x_travel <input name="dock_x_travel" type="number" step="any"></label>
+        <label class="field">lock_retract_dist <input name="lock_retract_dist" type="number" step="any" min="0"></label>
+        <label class="field">clear_y_dist <input name="clear_y_dist" type="number" step="any" min="0.5"></label>
+        <label class="field">dock_extra_y <input name="dock_extra_y" type="number" step="any" min="0" placeholder="0"></label>
+        <label class="field">front_dock_max_y <input name="front_dock_max_y" type="number" step="any" placeholder="middle of Y" data-optional></label>
+        <label class="field">probe_start_z <input name="probe_start_z" type="number" step="any" min="0.1"></label>
+        <label class="field">probe_type
+          <select name="probe_type"><option>eddy</option><option>sexball</option><option>usb_camera</option></select></label>
+        <div class="field-group hint">sensors</div>
+        <label class="field">toolhead_sensor_pin <input name="toolhead_sensor_pin" placeholder="e.g. ^PG11 (empty: none)" data-optional></label>
+        <label class="field">Enable Dock Sensors <input type="checkbox" class="v-switch" name="dock_sensors_enabled" id="dock-sensors-toggle" checked></label>
+        <!-- dock_sensor_pin_t0..tn, built for the current tool_count; hidden while dock sensors are off -->
+        <div id="dock-pin-fields"></div>
+        <!-- Probe specific: only the selected probe_type's fields are shown and saved -->
+        <div data-probe="sexball">
+          <div class="field-group hint">sexball</div>
+          <label class="field">ball_od <input name="ball_od" type="number" step="any" min="0"></label>
+          <label class="field">ball_center <input name="ball_center" placeholder="x, y  or  x, y, z" data-optional></label>
+          <label class="field">ball_clearance <input name="ball_clearance" type="number" step="any" min="0"></label>
         </div>
-      </div>
-      <div class="v-alert error hidden" id="detach-alert"></div>
+        <div data-probe="eddy">
+          <div class="field-group hint">eddy</div>
+          <label class="field">eddy_xy_target <input name="eddy_xy_target" placeholder="x, y" data-optional></label>
+          <label class="field">eddy_z_point <input name="eddy_z_point" placeholder="x, y" data-optional></label>
+          <label class="field">eddy_probe_method <input name="eddy_probe_method" placeholder="tap" data-optional data-text></label>
+        </div>
+        <div data-probe="usb_camera">
+          <div class="field-group hint">usb_camera</div>
+          <label class="field">camera_position <input name="camera_position" placeholder="x, y, z" data-optional></label>
+          <label class="field">camera_url <input name="camera_url" data-text></label>
+          <label class="field">camera_circle_px <input name="camera_circle_px" type="number" step="1" min="1"></label>
+        </div>
+        <div class="row">
+          <button class="v-btn bg-primary" type="submit">Save to dragonsnest.cfg</button>
+          <button class="v-btn" type="button" id="settings-reset">Revert</button>
+        </div>
+        <div class="hint" id="nest-file"></div>
+      </form>
     </div>
-  </section>
-
-  <!-- Every sensor slot: live state, query, enable / disable (top row right) -->
-  <section class="v-card" id="card-sensors" data-block="Sensors">
-    <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Sensors
-      <button class="v-btn bg-primary" data-gcode="DD_QUERY_SENSORS" style="margin-left:auto">Query Sensors</button></h2>
-    <div class="v-card-text">
-      <table class="sensor-list"><tbody id="sensor-table"></tbody></table>
-      <div class="hint" id="sensor-hint">Detected = triggered (hotend seated / filament present). Switching a Dragons Den sensor saves it to dragonsnest.cfg; it applies after a Klipper restart.</div>
-    </div>
-  </section>
-
-  <!-- Per-hotend heater / fan: live state and [dragons_den Tn] mapping -->
-  <section class="v-card wide" id="card-hotends" data-block="Hotends">
-    <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Hotends</h2>
-    <div class="v-card-text">
-      <div class="hint" id="shared-extruder">All hotends share one extruder.</div>
-      <table>
-        <thead><tr><th>Tool</th><th>Heater</th><th>Temp / Target</th><th>Heater fan</th><th>Configure heater / fan</th></tr></thead>
-        <tbody id="hotend-table"></tbody>
-      </table>
-      <datalist id="heater-list"></datalist>
-      <datalist id="fan-list"></datalist>
-      <div class="hint">Saves to <code>[dd_tool Tn]</code> in dragons-den/dragonsnest.cfg with DD_SET_HOTEND and applies at once. Heaters are <code>[extruder]</code> (T0) and the heater-only <code>[extruderN]</code> sections; fans are <code>[heater_fan …]</code> sections.</div>
-      <div class="v-alert error hidden" id="conflict-alert"></div>
-    </div>
-  </section>
-
-  <!-- Per-hotend hardware: heater, thermistor, PID, fan, pressure advance -->
-  <section class="v-card" id="card-hardware" data-block="Hotend Hardware">
-    <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Hotend Hardware</h2>
-    <div class="v-card-text">
-      <div class="row" style="margin-top:0">
-        <span class="hint">Hotend:</span>
-        <select id="hw-tool" style="width:auto"></select>
-        <span class="hint" id="hw-sections"></span>
+    <div data-pane="hotend" class="hidden">
+      <select id="hw-tool" class="hidden" aria-hidden="true"></select>
+      <div class="row" style="margin-top:0"><b id="hotend-title">T0</b><span class="hint" id="hw-sections"></span></div>
+      <div class="hw-grid">
+        <fieldset><legend>Color</legend>
+          <div class="color-row" id="hotend-color"></div>
+          <div class="hint">Saved as <code>color: RRGGBB</code> (no <code>#</code>).</div>
+        </fieldset>
+        <fieldset><legend>Dock entry point</legend>
+          <div class="xyz">
+            <label>X <input data-dock="x" inputmode="decimal"></label>
+            <label>Y <input data-dock="y" inputmode="decimal"></label>
+            <label class="dock-z">Z <input data-dock="z" inputmode="decimal"></label>
+          </div>
+          <div class="row">
+            <button class="v-btn bg-primary" id="dock-save">Save dock</button>
+            <button class="v-btn" id="dock-cal">Calibrate</button>
+          </div>
+        </fieldset>
+        <fieldset><legend>Offset from T0</legend>
+          <div class="xyz">
+            <label>X <input data-off="x" inputmode="decimal"></label>
+            <label>Y <input data-off="y" inputmode="decimal"></label>
+            <label>Z <input data-off="z" inputmode="decimal"></label>
+          </div>
+          <div class="row">
+            <button class="v-btn bg-primary" id="offset-save">Save offset</button>
+            <button class="v-btn" id="offset-cal">Calibrate</button>
+          </div>
+        </fieldset>
       </div>
       <div class="hw-grid" id="hw-fields">
         <fieldset><legend>Heater &amp; thermistor</legend>
@@ -279,7 +329,58 @@
       <div class="hint">Pins, thermistor, PID and fan apply after a Klipper restart; pressure advance at once.
       </div>
     </div>
+  </div>
+</aside>
+
+<main>
+  <!-- Wizard prompt / manual probe: always first while active (moved here by the layout code) -->
+  <!-- Live attached tool (compact, top row left) -->
+  <section class="v-card" id="card-indicator" data-block="Attached Tool">
+    <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Attached Tool</h2>
+    <div class="v-card-text">
+      <div class="tool-indicator state-none" id="tool-indicator">
+        <div class="big"><svg class="dd-icon"><use href="#dd-nozzle"/></svg><span id="tool-dot"></span><span class="badge" id="tool-big">?</span></div>
+        <div class="ti-text">
+          <div id="tool-desc">Waiting for Klipper…</div>
+          <div class="row" id="active-hotend"></div>
+          <!-- Without dock sensors a hand swap cannot be identified: set it here -->
+          <div class="row hidden" id="override-row">
+            <span class="hint">Active Tool Override:</span>
+            <select id="override-tool" style="width:auto"></select>
+            <button class="v-btn bg-primary" id="override-btn">Set</button>
+          </div>
+        </div>
+      </div>
+      <div class="v-alert error hidden" id="detach-alert"></div>
+    </div>
   </section>
+
+  <!-- Every sensor slot: live state, query, enable / disable (top row right) -->
+  <section class="v-card" id="card-sensors" data-block="Sensors">
+    <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Sensors</h2>
+    <div class="v-card-text">
+      <div class="row" style="margin-top:0"><button class="v-btn bg-primary" data-gcode="DD_QUERY_SENSORS">Query Sensors</button></div>
+      <table class="sensor-list"><tbody id="sensor-table"></tbody></table>
+      <div class="hint" id="sensor-hint">Detected = triggered (hotend seated / filament present). Switching a Dragons Den sensor saves it to dragonsnest.cfg; it applies after a Klipper restart.</div>
+    </div>
+  </section>
+
+  <!-- Per-hotend heater / fan: live state and [dragons_den Tn] mapping -->
+  <section class="v-card" id="card-hotends" data-block="Hotends">
+    <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Hotends</h2>
+    <div class="v-card-text">
+      <div class="hint" id="shared-extruder">All hotends share one extruder.</div>
+      <table>
+        <thead><tr><th>Tool</th><th>Heater</th><th>Temp / Target</th><th>Heater fan</th><th>Configure heater / fan</th></tr></thead>
+        <tbody id="hotend-table"></tbody>
+      </table>
+      <datalist id="heater-list"></datalist>
+      <datalist id="fan-list"></datalist>
+      <div class="hint">Saves to <code>[dd_tool Tn]</code> in dragons-den/dragonsnest.cfg with DD_SET_HOTEND and applies at once. Heaters are <code>[extruder]</code> (T0) and the heater-only <code>[extruderN]</code> sections; fans are <code>[heater_fan …]</code> sections.</div>
+      <div class="v-alert error hidden" id="conflict-alert"></div>
+    </div>
+  </section>
+
 
   <!-- Wizard prompt mirror: shown while a Dragons Den wizard is waiting -->
   <section class="v-card wide attention hidden" id="card-prompt">
@@ -320,7 +421,7 @@
       </div>
       <div class="row hint" id="position">Position: ?</div>
       <table>
-        <thead><tr><th>Tool</th><th class="dock-sensor-col">Dock sensor</th><th>Dock X / Y / Z</th><th>Offset X / Y / Z</th></tr></thead>
+        <thead><tr><th>Tool</th><th class="dock-sensor-col">Sensor</th><th>Dock X, Y</th><th>Offset X, Y, Z</th></tr></thead>
         <tbody id="tool-table"></tbody>
       </table>
       <div class="row">
@@ -335,7 +436,7 @@
     <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Dock Calibration</h2>
     <div class="v-card-text">
       <div class="hint">Docks are on the front dock bar (low Y). The toolhead enters a dock moving &minus;Y and
-        pulls out moving +Y by clear_y_dist. Rear dock positions are rejected.</div>
+        pulls out moving +Y by clear_y_dist. Calibrate with the bolt heads flush with the entry holes; docking pushes on by dock_extra_y. Docks beyond front_dock_max_y are rejected.</div>
       <div class="row">
         <button class="v-btn bg-primary" data-gcode="DD_CALIBRATE_DOCKS"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Calibrate All Docks</button>
         <button class="v-btn bg-warning" data-gcode="DD_TEST_DOCK">Test Slow Dock</button>
@@ -391,54 +492,8 @@
     </div>
   </section>
 
-  <section class="v-card" id="card-settings" data-block="Settings">
-    <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Settings &amp; Persistence</h2>
-    <div class="v-card-text">
-      <form id="settings" novalidate>
-        <label class="field">tool_count <input name="tool_count" type="number" min="1" max="32" step="1"></label>
-        <label class="field">kinematics_type
-          <select name="kinematics_type"><option>fixed_gantry</option><option>floating_gantry</option></select></label>
-        <label class="field">dock_x_travel <input name="dock_x_travel" type="number" step="any"></label>
-        <label class="field">lock_retract_dist <input name="lock_retract_dist" type="number" step="any" min="0"></label>
-        <label class="field">clear_y_dist <input name="clear_y_dist" type="number" step="any" min="0.5"></label>
-        <label class="field">front_dock_max_y <input name="front_dock_max_y" type="number" step="any" placeholder="middle of Y" data-optional></label>
-        <label class="field">probe_start_z <input name="probe_start_z" type="number" step="any" min="0.1"></label>
-        <label class="field">probe_type
-          <select name="probe_type"><option>eddy</option><option>sexball</option><option>usb_camera</option></select></label>
-        <div class="field-group hint">sensors</div>
-        <label class="field">toolhead_sensor_pin <input name="toolhead_sensor_pin" placeholder="e.g. ^PG11 (empty: none)" data-optional></label>
-        <label class="field">Enable Dock Sensors <input type="checkbox" class="v-switch" name="dock_sensors_enabled" id="dock-sensors-toggle" checked></label>
-        <!-- dock_sensor_pin_t0..tn, built for the current tool_count; hidden while dock sensors are off -->
-        <div id="dock-pin-fields"></div>
-        <!-- Probe specific: only the selected probe_type's fields are shown and saved -->
-        <div data-probe="sexball">
-          <div class="field-group hint">sexball</div>
-          <label class="field">ball_od <input name="ball_od" type="number" step="any" min="0"></label>
-          <label class="field">ball_center <input name="ball_center" placeholder="x, y  or  x, y, z" data-optional></label>
-          <label class="field">ball_clearance <input name="ball_clearance" type="number" step="any" min="0"></label>
-        </div>
-        <div data-probe="eddy">
-          <div class="field-group hint">eddy</div>
-          <label class="field">eddy_xy_target <input name="eddy_xy_target" placeholder="x, y" data-optional></label>
-          <label class="field">eddy_z_point <input name="eddy_z_point" placeholder="x, y" data-optional></label>
-          <label class="field">eddy_probe_method <input name="eddy_probe_method" placeholder="tap" data-optional data-text></label>
-        </div>
-        <div data-probe="usb_camera">
-          <div class="field-group hint">usb_camera</div>
-          <label class="field">camera_position <input name="camera_position" placeholder="x, y, z" data-optional></label>
-          <label class="field">camera_url <input name="camera_url" data-text></label>
-          <label class="field">camera_circle_px <input name="camera_circle_px" type="number" step="1" min="1"></label>
-        </div>
-        <div class="row">
-          <button class="v-btn bg-primary" type="submit">Save to dragonsnest.cfg</button>
-          <button class="v-btn" type="button" id="settings-reset">Revert</button>
-        </div>
-        <div class="hint" id="nest-file"></div>
-      </form>
-    </div>
-  </section>
 
-  <section class="v-card wide" id="card-console" data-block="Console">
+  <section class="v-card" id="card-console" data-block="Console">
     <h2 class="v-card-title"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Console</h2>
     <div class="v-card-text"><div id="console"></div></div>
   </section>
@@ -570,7 +625,9 @@
   }
 
   // ---- Hotend colors ----
-  function toolColor(i) { const t = ((st && st.dragons_den || {}).tools || {})['T' + i]; return t && t.color || null; }
+  // Colors are stored without '#' (Klipper reads " #" as a comment); add it for CSS
+  function cssColor(c) { return c ? '#' + String(c).replace(/^#/, '') : null; }
+  function toolColor(i) { const t = ((st && st.dragons_den || {}).tools || {})['T' + i]; return cssColor(t && t.color); }
   function dot(color) {
     const d = el('span', { className: 'dd-dot' + (color ? '' : ' unset') });
     if (color) d.style.background = color;
@@ -578,6 +635,8 @@
   }
   function toolLabel(i, suffix) { return el('span', {}, [dot(toolColor(i)), 'T' + i + (suffix || '')]); }
 
+  function num2(v) { return v === null || v === undefined ? '–' : Number(v).toFixed(2); }
+  function num3(v) { return v === null || v === undefined ? '–' : String(Number(Number(v).toFixed(3))); }
   function fmt(v) { return v === null || v === undefined ? '–' : Number(v).toFixed(3); }
   function sensorText(v) { return v === null || v === undefined ? 'n/a' : (v ? 'seated' : 'empty'); }
   function sensorClass(v) { return 'v-chip' + (v === null || v === undefined ? '' : (v ? ' text-success' : ' text-warning')); }
@@ -588,9 +647,9 @@
     const docksOn = (dd.settings || {}).dock_sensors_enabled !== false;
     const big = { attached: 'T' + active, none: 'None', detached: 'Detached', unknown: 'Error' }[state] || '?';
     $('tool-indicator').className = 'tool-indicator state-' + state;
-    const tb = $('tool-big'); tb.innerHTML = '';
-    if (active >= 0 && state !== 'none') tb.appendChild(dot(toolColor(active)));
-    tb.appendChild(document.createTextNode(big));
+    $('tool-big').textContent = big;
+    const td = $('tool-dot'); td.innerHTML = '';
+    if (active >= 0 && state !== 'none') td.appendChild(dot(toolColor(active)));
     const desc = {
       attached: 'T' + active + ' is attached to the toolhead.',
       none: 'No tool is attached.',
@@ -720,6 +779,7 @@
       sel.value = prev !== '' && Number(prev) < n ? prev : Math.max(active, 0);
     }
     fillHardware(false);
+    fillDockOffset(false);
   }
 
   // ---- Per-hotend hardware editor ----
@@ -739,7 +799,6 @@
   }
   function quote(v) { return /[\s"=]/.test(v) ? '"' + v.replace(/"/g, '') + '"' : v; }
   for (const inp of hwInputs()) inp.oninput = () => { inp.dataset.dirty = '1'; };
-  $('hw-tool').onchange = () => fillHardware(true);
   $('hw-reset').onclick = () => fillHardware(true);
   $('hw-save').onclick = () => {
     const parts = [];
@@ -781,11 +840,12 @@
     const s = dd.settings || {};
     $('dock-limit').textContent = 'Front-dock limit: dock Y ' +
       (s.front_dock_max_y === null || s.front_dock_max_y === undefined ? '< middle of Y travel' : '≤ ' + s.front_dock_max_y) +
-      ' · clearance +' + s.clear_y_dist + ' mm';
+      ' · clearance +' + s.clear_y_dist + ' mm · dock_extra_y ' + (s.dock_extra_y || 0) + ' mm';
     renderIndicator(dd);
     renderSensors(dd);
     renderHotends(dd);
-    renderColors(dd);
+    renderHotendTabs(dd);
+    syncLayout(dd);
 
     // Calibration controls of the running probe_type only
     document.querySelectorAll('[data-probe-cal]').forEach(e => e.classList.toggle('hidden', e.dataset.probeCal !== dd.probe_type));
@@ -819,8 +879,8 @@
       tbody.appendChild(el('tr', {}, [
         el('td', {}, [toolLabel(i, i === active ? ' (active)' : '')]),
         el('td', { className: 'dock-sensor-col' + (docksOn ? '' : ' hidden') }, [el('span', { className: sensorClass(v), textContent: sensorText(v) })]),
-        el('td', { textContent: d ? fmt(d.x) + ' / ' + fmt(d.y) + ' / ' + fmt(d.z) : 'not calibrated' }),
-        el('td', { textContent: i === 0 ? 'reference' : (o ? fmt(o.x) + ' / ' + fmt(o.y) + ' / ' + fmt(o.z) : 'not calibrated') }),
+        el('td', { textContent: d ? num2(d.x) + ', ' + num2(d.y) + (d.z === null || d.z === undefined ? '' : ', ' + num2(d.z)) : '–' }),
+        el('td', { textContent: i === 0 ? 'ref.' : (o ? num3(o.x) + ', ' + num3(o.y) + ', ' + num3(o.z) : '–') }),
       ]));
     }
 
@@ -977,105 +1037,254 @@
   $('radius').oninput = draw;
   window.addEventListener('resize', draw);
 
-  // ---- Dashboard settings: layout (localStorage) and hotend colors ----
+  // ---- Dashboard layout: order + size of every card ----
+  // Saved as "card:width:height,..." (height 0 = fit the content) to
+  // [dragons_den] panel_layout with DD_SAVE_LAYOUT, cached in localStorage.
   const LAYOUT_KEY = 'dragons_den.layout';
-  const DEFAULT_LAYOUT = ['card-indicator', 'card-sensors', 'card-tools', 'card-hotends', 'card-hardware',
-                          'card-docks', 'card-offsets', 'card-settings', 'card-console'];
-  const PRESETS = [['Red', 'e53935'], ['Green', '43a047'], ['Black', '212121'], ['Purple', '8e24aa'],
-                   ['Blue', '1e88e5'], ['Orange', 'fb8c00'], ['Yellow', 'fdd835'], ['White', 'fafafa']];
+  const DEFAULT_LAYOUT = [['indicator', 1, 0], ['sensors', 1, 0], ['tools', 1, 0], ['hotends', 3, 0],
+                          ['docks', 1, 0], ['offsets', 1, 0], ['console', 2, 0]];
+  const ROW = 8, GAP = 16, UNIT = 80, MIN_COL = 300, MAX_COLS = 4, MAX_H = 15;
   const mainEl = document.querySelector('main');
-  function loadLayout() {
-    let saved = [];
-    try { saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) || '[]'); } catch (e) {}
-    const known = DEFAULT_LAYOUT.filter(id => $(id));
-    const order = (Array.isArray(saved) ? saved : []).filter(id => known.includes(id));
-    // Cards missing from the saved order (new in this version) go after their default predecessor
-    known.forEach((id, i) => {
-      if (order.includes(id)) return;
-      const prev = known.slice(0, i).reverse().find(p => order.includes(p));
-      order.splice(prev ? order.indexOf(prev) + 1 : 0, 0, id);
+  let layout = [], serverLayout = null, saveTimer = null, cols = 3;
+  const card = (name) => $('card-' + name);
+  function parseLayout(text) {
+    const out = [];
+    for (const part of String(text || '').split(',')) {
+      const m = /^([a-z]+):(\d+):(\d+)$/.exec(part.trim());
+      if (m && card(m[1]) && !out.some(x => x[0] === m[1])) out.push([m[1], Math.max(1, Math.min(MAX_COLS, +m[2])), Math.min(MAX_H, +m[3])]);
+    }
+    // Cards missing from a saved layout go after their default predecessor
+    DEFAULT_LAYOUT.forEach((d, i) => {
+      if (out.some(x => x[0] === d[0])) return;
+      const prev = DEFAULT_LAYOUT.slice(0, i).reverse().find(p => out.some(x => x[0] === p[0]));
+      out.splice(prev ? out.findIndex(x => x[0] === prev[0]) + 1 : 0, 0, d.slice());
     });
-    return order;
+    return out.filter(x => card(x[0]));
   }
-  function applyLayout(order, save) {
+  function layoutText(l) { return l.map(x => x.join(':')).join(','); }
+  function isDefault(l) { return layoutText(l) === layoutText(DEFAULT_LAYOUT); }
+  function applyLayout(l, save) {
+    layout = l;
     // Wizard prompt and manual probe stay on top while they are shown
     mainEl.prepend($('card-prompt'), $('card-probe'));
-    order.forEach(id => mainEl.appendChild($(id)));
-    if (save) { try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(order)); } catch (e) {} }
-    renderLayoutList(order);
+    for (const [name, w, h] of layout) {
+      const c = card(name);
+      mainEl.appendChild(c);
+      c.style.setProperty('--w', Math.min(w, cols));
+      c.classList.toggle('sized', h > 0);
+      if (h > 0) c.style.setProperty('--h', h * UNIT + 'px'); else c.style.removeProperty('--h');
+      const sz = c.querySelector('.layout-ctl .size');
+      if (sz) sz.textContent = w + '×' + (h || 'auto');
+    }
+    reflow();
+    renderLayoutList();
+    if (save) saveLayout();
   }
-  function currentOrder() { return Array.from(mainEl.querySelectorAll(':scope > .v-card[data-block]')).map(c => c.id); }
-  function moveBlock(id, beforeId) {
-    const order = currentOrder().filter(x => x !== id);
-    const at = beforeId ? order.indexOf(beforeId) : -1;
-    order.splice(at < 0 ? order.length : at, 0, id);
-    applyLayout(order, true);
+  function saveLayout() {
+    const text = isDefault(layout) ? 'none' : layoutText(layout);
+    try { localStorage.setItem(LAYOUT_KEY, text); } catch (e) {}
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => { saveTimer = null; gcode('DD_SAVE_LAYOUT LAYOUT=' + text); }, 800);
   }
-  let dragId = null;
-  function dragTarget(node, ev) {
-    node.addEventListener('dragover', (e) => { if (dragId && dragId !== node.dataset.id) { e.preventDefault(); node.classList.add('drag-over'); } });
+  // Each card spans as many 8px rows as it is tall: masonry without gaps
+  function reflow() {
+    cols = Math.max(1, Math.min(MAX_COLS, Math.floor((mainEl.clientWidth - 2 * GAP + GAP) / (MIN_COL + GAP))));
+    mainEl.style.setProperty('--cols', cols);
+    for (const c of mainEl.querySelectorAll(':scope > .v-card')) {
+      const entry = layout.find(x => 'card-' + x[0] === c.id);
+      if (entry) c.style.setProperty('--w', Math.min(entry[1], cols));
+      if (c.classList.contains('hidden')) continue;
+      c.style.setProperty('--rows', Math.max(1, Math.ceil((c.getBoundingClientRect().height + GAP) / (ROW + GAP))));
+    }
+  }
+  const ro = new ResizeObserver(() => requestAnimationFrame(reflow));
+  mainEl.querySelectorAll(':scope > .v-card').forEach(c => ro.observe(c));
+  window.addEventListener('resize', () => applyLayout(layout, false));
+  function setSize(name, dw, dh, abs) {
+    const e = layout.find(x => x[0] === name), c = card(name);
+    if (!e) return;
+    let h = e[2];
+    if (dh && !h) h = Math.max(1, Math.round(c.getBoundingClientRect().height / UNIT));   // auto -> fixed
+    e[1] = abs ? abs[0] : Math.max(1, Math.min(MAX_COLS, e[1] + dw));
+    e[2] = abs ? abs[1] : Math.max(0, Math.min(MAX_H, h + dh));
+    applyLayout(layout, true);
+  }
+  function moveBlock(name, before) {
+    const e = layout.find(x => x[0] === name), l = layout.filter(x => x[0] !== name);
+    const at = before ? l.findIndex(x => x[0] === before) : -1;
+    l.splice(at < 0 ? l.length : at, 0, e);
+    applyLayout(l, true);
+  }
+  let dragName = null;
+  function dropTarget(node, name) {
+    node.addEventListener('dragover', (e) => { if (dragName && dragName !== name) { e.preventDefault(); node.classList.add('drag-over'); } });
     node.addEventListener('dragleave', () => node.classList.remove('drag-over'));
-    node.addEventListener('drop', (e) => { e.preventDefault(); node.classList.remove('drag-over'); if (dragId) moveBlock(dragId, node.dataset.id); dragId = null; });
+    node.addEventListener('drop', (e) => { e.preventDefault(); node.classList.remove('drag-over'); if (dragName) moveBlock(dragName, name); dragName = null; });
   }
-  function renderLayoutList(order) {
+  function renderLayoutList() {
     const ol = $('layout-list'); ol.innerHTML = '';
-    order.forEach((id, i) => {
+    layout.forEach(([name, w, h], i) => {
       const up = btn('▲', 'secondary'), down = btn('▼', 'secondary');
-      up.disabled = i === 0; down.disabled = i === order.length - 1;
+      up.disabled = i === 0; down.disabled = i === layout.length - 1;
       up.title = 'Move up'; down.title = 'Move down';
-      up.onclick = () => moveBlock(id, order[i - 1]);
-      down.onclick = () => moveBlock(id, order[i + 2] || null);
-      const li = el('li', { draggable: true, dataset: { id } }, [el('span', { textContent: '⠿' }),
-        el('span', { className: 'name', textContent: $(id).dataset.block }), up, down]);
-      li.addEventListener('dragstart', () => { dragId = id; });
-      dragTarget(li);
+      up.onclick = () => moveBlock(name, layout[i - 1][0]);
+      down.onclick = () => moveBlock(name, layout[i + 2] ? layout[i + 2][0] : null);
+      const li = el('li', { draggable: true, dataset: { id: 'card-' + name } }, [el('span', { textContent: '⠿' }),
+        el('span', { className: 'name', textContent: card(name).dataset.block }),
+        el('span', { className: 'hint', textContent: w + '×' + (h || 'auto') }), up, down]);
+      li.addEventListener('dragstart', () => { dragName = name; });
+      dropTarget(li, name);
       ol.appendChild(li);
     });
   }
-  // Edit Layout: the cards themselves can be dragged by their title bar
-  document.querySelectorAll('main > .v-card[data-block]').forEach(card => {
-    card.dataset.id = card.id;
-    const title = card.querySelector('.v-card-title');
-    title.addEventListener('mousedown', () => { if (mainEl.classList.contains('editing')) card.draggable = true; });
-    card.addEventListener('dragstart', (e) => { if (!mainEl.classList.contains('editing')) { e.preventDefault(); return; } dragId = card.id; });
-    card.addEventListener('dragend', () => { card.draggable = false; });
-    title.addEventListener('mouseup', () => { card.draggable = false; });
-    dragTarget(card);
+  // Edit Layout: title-bar drag, ◀ ▶ ▲ ▼ and a corner handle on every card
+  mainEl.querySelectorAll(':scope > .v-card[data-block]').forEach(c => {
+    const name = c.id.slice(5), title = c.querySelector('.v-card-title');
+    c.dataset.id = c.id;
+    const mk = (label, tip, fn) => { const b = el('button', { type: 'button', textContent: label, title: tip }); b.onclick = (e) => { e.stopPropagation(); fn(); }; return b; };
+    title.appendChild(el('span', { className: 'layout-ctl' }, [
+      mk('◀', 'Narrower', () => setSize(name, -1, 0)), mk('▶', 'Wider', () => setSize(name, 1, 0)),
+      el('span', { className: 'size' }),
+      mk('▲', 'Shorter (to auto height)', () => setSize(name, 0, -1)), mk('▼', 'Taller', () => setSize(name, 0, 1))]));
+    title.addEventListener('mousedown', (e) => { if (mainEl.classList.contains('editing') && !e.target.closest('button')) c.draggable = true; });
+    title.addEventListener('mouseup', () => { c.draggable = false; });
+    c.addEventListener('dragstart', (e) => { if (!mainEl.classList.contains('editing')) { e.preventDefault(); return; } dragName = name; });
+    c.addEventListener('dragend', () => { c.draggable = false; });
+    dropTarget(c, name);
+    // Corner handle: width in columns, height in 80px steps
+    const handle = el('div', { className: 'rs-handle', title: 'Drag to resize' });
+    handle.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); handle.setPointerCapture(e.pointerId);
+      const r = c.getBoundingClientRect(), colW = (mainEl.clientWidth - 2 * GAP - (cols - 1) * GAP) / cols;
+      const move = (ev) => {
+        const w = Math.max(1, Math.min(cols, Math.round((r.width + ev.clientX - e.clientX + GAP) / (colW + GAP))));
+        const h = Math.max(1, Math.min(MAX_H, Math.round((r.height + ev.clientY - e.clientY) / UNIT)));
+        c.style.setProperty('--w', w); c.classList.add('sized'); c.style.setProperty('--h', h * UNIT + 'px'); reflow();
+        handle.dataset.size = w + ':' + h;
+      };
+      const up = () => {
+        handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', up);
+        if (handle.dataset.size) { const [w, h] = handle.dataset.size.split(':').map(Number); delete handle.dataset.size; setSize(name, 0, 0, [w, h]); }
+      };
+      handle.addEventListener('pointermove', move); handle.addEventListener('pointerup', up);
+    });
+    c.appendChild(handle);
   });
-  $('edit-layout').onchange = () => mainEl.classList.toggle('editing', $('edit-layout').checked);
-  $('layout-reset').onclick = () => { try { localStorage.removeItem(LAYOUT_KEY); } catch (e) {} applyLayout(DEFAULT_LAYOUT.filter(id => $(id)), false); };
-  function openDrawer(open) {
-    $('drawer').classList.toggle('hidden', !open); $('drawer-scrim').classList.toggle('hidden', !open);
+  function setEditing(on) {
+    mainEl.classList.toggle('editing', on);
+    $('edit-btn').setAttribute('aria-pressed', on ? 'true' : 'false');
+    reflow();
   }
+  $('edit-btn').onclick = () => setEditing(!mainEl.classList.contains('editing'));
+  $('layout-reset').onclick = () => {
+    try { localStorage.removeItem(LAYOUT_KEY); } catch (e) {}
+    applyLayout(parseLayout(''), false);
+    clearTimeout(saveTimer); saveTimer = null;
+    gcode('DD_SAVE_LAYOUT LAYOUT=none');
+  };
+  // dragonsnest.cfg wins over the browser cache: follow panel_layout
+  // whenever Klipper reports a new value (saved here or in another browser)
+  function syncLayout(dd) {
+    const text = dd.panel_layout || '';
+    if (text === serverLayout) return;
+    serverLayout = text;
+    if (saveTimer || mainEl.classList.contains('editing')) return;
+    try { localStorage.setItem(LAYOUT_KEY, text || 'none'); } catch (e) {}
+    if (layoutText(parseLayout(text)) !== layoutText(layout)) applyLayout(parseLayout(text), false);
+  }
+
+  // ---- Settings drawer: Layout | Toolhead | T0..Tn ----
+  let drawerTab = 'layout';
+  function showTab(tab) {
+    drawerTab = tab;
+    const hot = /^T\d+$/.test(tab);
+    document.querySelectorAll('#drawer-tabs .tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
+    document.querySelectorAll('#drawer [data-pane]').forEach(p => p.classList.toggle('hidden', p.dataset.pane !== (hot ? 'hotend' : tab)));
+    if (hot) {
+      $('hw-tool').value = tab.slice(1);
+      renderHotendPane(true);
+    }
+  }
+  function openDrawer(open, tab) {
+    $('drawer').classList.toggle('hidden', !open); $('drawer-scrim').classList.toggle('hidden', !open);
+    if (open && tab) showTab(tab);
+  }
+  window.ddOpenSettings = openDrawer;     // also used by the documentation screenshots
+  window.ddSetEditing = setEditing;
+  $('drawer-tabs').addEventListener('click', (e) => { const t = e.target.closest('.tab'); if (t) showTab(t.dataset.tab); });
   $('settings-btn').onclick = () => openDrawer(true);
   $('drawer-close').onclick = $('drawer-scrim').onclick = () => openDrawer(false);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') openDrawer(false); });
-
-  // G-code ends a command at "#": colors are sent as bare hex (COLOR=e53935)
-  function setColor(i, hex) { gcode('DD_SET_HOTEND TOOL=' + i + ' COLOR=' + (hex ? hex.replace('#', '') : 'none')); }
-  function renderColors(dd) {
+  function renderHotendTabs(dd) {
     const n = dd.tool_count, sig = n + ':' + Array.from({ length: n }, (_, i) => toolColor(i)).join(',');
-    if (renderColors.sig === sig) return;
-    renderColors.sig = sig;
-    const box = $('color-rows'); box.innerHTML = '';
+    if (renderHotendTabs.sig === sig) return;
+    renderHotendTabs.sig = sig;
+    const box = $('hotend-tabs'); box.innerHTML = '';
     for (let i = 0; i < n; i++) {
-      const c = toolColor(i);
+      const t = el('button', { className: 'tab' + (drawerTab === 'T' + i ? ' active' : ''), dataset: { tab: 'T' + i } }, [toolLabel(i)]);
+      t.setAttribute('role', 'tab'); box.appendChild(t);
+    }
+    if (/^T\d+$/.test(drawerTab) && Number(drawerTab.slice(1)) >= n) showTab('layout');
+    renderHotendPane(false);
+  }
+
+  // Per-hotend pane: color, dock, offset (hardware fields: fillHardware)
+  // G-code ends a command at "#": colors are sent as bare hex (COLOR=E53935)
+  const PRESETS = [['Red', 'E53935'], ['Green', '43A047'], ['Black', '212121'], ['Purple', '8E24AA'],
+                   ['Blue', '1E88E5'], ['Orange', 'FB8C00'], ['Yellow', 'FDD835'], ['White', 'FAFAFA']];
+  function setColor(i, hex) { gcode('DD_SET_HOTEND TOOL=' + i + ' COLOR=' + (hex ? hex.replace(/^#/, '').toUpperCase() : 'none')); }
+  function renderHotendPane(force) {
+    if (!st || !st.dragons_den) return;
+    const i = Number($('hw-tool').value || 0), c = toolColor(i);
+    $('hotend-title').innerHTML = ''; $('hotend-title').appendChild(toolLabel(i));
+    const sig = i + ':' + c;
+    if (force || renderHotendPane.sig !== sig) {
+      renderHotendPane.sig = sig;
+      const box = $('hotend-color'); box.innerHTML = '';
       const pick = el('input', { type: 'color', value: c || '#888888', title: 'Pick T' + i + ' color' });
       pick.onchange = () => setColor(i, pick.value);
-      const row = el('div', { className: 'color-row', dataset: { tool: i } }, [el('span', { className: 'tool' }, [toolLabel(i)]), pick]);
+      box.appendChild(pick);
       for (const [name, hex] of PRESETS) {
         const sw = el('button', { className: 'swatch', title: name, type: 'button' });
         sw.style.background = '#' + hex; sw.setAttribute('aria-label', 'T' + i + ' ' + name);
         sw.onclick = () => setColor(i, hex);
-        row.appendChild(sw);
+        box.appendChild(sw);
       }
       const clr = btn('Clear', 'secondary'); clr.onclick = () => setColor(i, null); clr.disabled = !c;
-      row.appendChild(clr);
-      box.appendChild(row);
+      box.appendChild(clr);
     }
+    fillHardware(force);
+    fillDockOffset(force);
   }
+  function dockInputs() { return Array.from(document.querySelectorAll('#drawer input[data-dock], #drawer input[data-off]')); }
+  dockInputs().forEach(inp => { inp.oninput = () => { inp.dataset.dirty = '1'; }; });
+  function fillDockOffset(force) {
+    if (!st || !st.dragons_den) return;
+    const dd = st.dragons_den, i = Number($('hw-tool').value || 0), t = (dd.tools || {})['T' + i] || {};
+    document.querySelectorAll('#drawer .dock-z').forEach(e => e.classList.toggle('hidden', dd.kinematics_type !== 'floating_gantry'));
+    for (const inp of dockInputs()) {
+      if (!force && (inp.dataset.dirty || document.activeElement === inp)) continue;
+      const src = 'dock' in inp.dataset ? t.dock : t.offset, k = inp.dataset.dock || inp.dataset.off;
+      const v = src ? src[k] : null;
+      inp.value = v === null || v === undefined ? '' : Number(Number(v).toFixed(4));
+      inp.disabled = 'off' in inp.dataset && i === 0;            // T0 is the reference
+      inp.dataset.dirty = '';
+    }
+    $('offset-save').disabled = $('offset-cal').disabled = i === 0;
+  }
+  function xyzArgs(attr) {
+    return Array.from(document.querySelectorAll('#drawer input[data-' + attr + ']'))
+      .filter(inp => inp.value.trim() !== '' && !inp.closest('.hidden'))
+      .map(inp => inp.dataset[attr].toUpperCase() + '=' + Number(inp.value)).join(' ');
+  }
+  $('dock-save').onclick = () => { gcode('DD_SET_DOCK TOOL=' + $('hw-tool').value + ' ' + xyzArgs('dock')); dockInputs().forEach(i => { i.dataset.dirty = ''; }); };
+  $('offset-save').onclick = () => { gcode('DD_SET_OFFSET TOOL=' + $('hw-tool').value + ' ' + xyzArgs('off')); dockInputs().forEach(i => { i.dataset.dirty = ''; }); };
+  $('dock-cal').onclick = () => { openDrawer(false); gcode('DD_CALIBRATE_DOCKS TOOL=' + $('hw-tool').value + ' SINGLE=1'); };
+  $('offset-cal').onclick = () => { openDrawer(false); gcode('DD_CALIBRATE_OFFSETS TOOL=' + $('hw-tool').value); };
 
-  applyLayout(loadLayout(), false);
+  let cached = null;
+  try { cached = localStorage.getItem(LAYOUT_KEY); } catch (e) {}
+  applyLayout(parseLayout(cached === 'none' ? '' : cached), false);
   showProbeFields();
   loadTheme();
   poll(); pollConsole();
