@@ -247,19 +247,21 @@ Before any motion the plugin checks that both docks are calibrated, inside the [
 | Step | Move | Position |
 |---|---|---|
 | 1 | **Move to `safe_y`:** Y only, before anything moves in X or Z | `Y = safe_y` |
-| 2 | **Align and enter the full dock position:** X to the locked slot `dock_x + dock_x_travel` (and Z to `dock_z`) at `safe_y`, then `-Y` into the dock | `dock_x - 5`, `safe_y` → `dock_y - dock_extra_y` |
-| 3 | **Unlock:** retract `lock_retract_dist` [3 mm] so the hotend engages fully | E `-3` |
-| 4 | **Slide to the dock unlock:** X back by `abs(dock_x_travel)` [+5 mm] | `dock_x` |
-| 5 | **Pull back** straight `+Y` | `Y = safe_y` |
-| 6 | **Lock the extruder:** extrude `lock_engage_dist` [0.5 mm] to lock the hotend onto the toolhead | E `+0.5` |
-| 7 | Apply `Tj`'s offsets (`offset_x/y/z` with `SET_GCODE_OFFSET`), pressure advance and retraction; then the next action, or park at the bed center | `X_center`, `Y_center` |
+| 2 | **Align and stop short:** X to the locked slot `dock_x + dock_x_travel` (and Z to `dock_z`) at `safe_y`, then `-Y` into the dock, stopping `undock_pre_entry_offset` [5 mm] before the entry (no `dock_extra_y` yet) | `dock_x - 5`, `safe_y` → `dock_y + 5` |
+| 3 | **Unlock** while 5 mm short: retract `lock_retract_dist` [3 mm] so the locking pin clears | E `-3` |
+| 4 | **Complete the entry:** `-Y` the rest of the way, with `dock_extra_y`, so the hotend seats fully onto the toolhead | `dock_y - dock_extra_y` |
+| 5 | **Slide to the dock unlock:** X back by `abs(dock_x_travel)` [+5 mm] | `dock_x` |
+| 6 | **Pull back** straight `+Y` | `Y = safe_y` |
+| 7 | **Lock the extruder:** extrude `lock_engage_dist` [0.5 mm] to lock the hotend onto the toolhead | E `+0.5` |
+| 8 | **Offsets and return:** apply `Tj`'s offsets (`offset_x/y/z`), pressure advance and retraction, then go back to the position saved before the swap | saved X, Y, Z |
 
 The toolhead crosses the printer in X only along `safe_y`, and moves toward and away from the docks only in straight Y lines (plus the 5 mm slide inside the dock), so it stays clear of the dock bar and the parked hotends.
 
+**No Z moves between the two.** In a direct swap the toolhead stays at the lifted Z (the `z_hop` plane) from the start of docking to the end of undocking. On a floating gantry the only Z move between them is from one dock's `dock_z` straight to the next one's.
+
 **Where the toolhead ends up.**
-- **Not printing** (a tool change from the panel, the console or a macro): it parks at the **bed center** (`X_center`, `Y_center`) at the lifted Z, and the offset change is applied without a move.
-- **During a print:** the slicer's next move continues from where the tool change started, so the toolhead returns there (shifted by the offset difference) instead of parking. Travelling from the bed center at print height could drag across the part.
-- Either way it first goes back to `safe_y` and moves in X there; a target in front of `safe_y` is reached with a final straight Y move.
+- **A swap to a hotend** (`T0`..`Tn`, `DD_SELECT_TOOL` / `DD_CHANGE_TOOL TOOL=n`): the position at the start of the swap (`saved_x`, `saved_y`, `saved_z`) is recorded, and after step 8 the toolhead goes back there with the new hotend's offsets applied, so the **new nozzle is where the old one was**. It moves X/Y at the lifted Z (via `safe_y`, X along it, a target in front of it reached with a last straight Y move), then Z down last. Printing or not, the next G-code continues from there.
+- **No hotend picked up** (`DD_SELECT_TOOL TOOL=-1`, `DD_TEST_DOCK`), or a swap that had to [home first](#automatic-homing-and-leveling) (there is no position from before it): park at the **bed center** (`X_center`, `Y_center`).
 
 Then the G-code state is restored, and the plugin waits for the new hotend's heater if it was heating. With sensors, the toolhead must read empty and the dock seated after docking, and the reverse after undocking; otherwise the change stops with an error.
 
@@ -378,7 +380,7 @@ front_dock_max_y: 60
 
 The calibration wizard stores the **entry point**: the toolhead position where the tops of the hotend's bolt heads sit **flush with the dock entry holes**, centered on them. You jog to that point and stop; you don't push the hotend into the dock.
 
-`dock_extra_y` (mm, default `0`) is how much further the toolhead then moves `-Y` (toward the front) to seat the bolts fully inside the dock: docking step 3 of the [tool change sequence](#tool-change-sequence) goes to the entry point `dock_y`, then on to `dock_y - dock_extra_y`; undocking step 2 goes straight into that full dock position. Both pull back to `safe_y` from there. The slow verification dock (`DD_TEST_DOCK`, wizard step 4) uses the same moves at `verify_speed`.
+`dock_extra_y` (mm, default `0`) is how much further the toolhead then moves `-Y` (toward the front) to seat the bolts fully inside the dock: docking step 3 of the [tool change sequence](#tool-change-sequence) goes to the entry point `dock_y`, then on to `dock_y - dock_extra_y`; undocking stops `undock_pre_entry_offset` short (`dock_y + 5`), unlocks, and only then goes fully in to `dock_y - dock_extra_y` (step 4). Both pull back to `safe_y` from there. The slow verification dock (`DD_TEST_DOCK`, wizard step 4) uses the same moves at `verify_speed`.
 
 ```ini
 # EXAMPLE - bolts need 2 mm more after the flush point
@@ -730,7 +732,7 @@ The **gear** in the top bar opens the Settings drawer. Its tabs:
 ![Settings: Layout](images/settings-layout.png)
 
 **Toolhead:** the toolhead settings and persistence, i.e. the `[dragons_den]` options:
-- **Common options:** `tool_count`, `kinematics_type`, `dock_x_travel`, `lock_retract_dist`, `lock_engage_dist`, `clear_y_dist`, `dock_extra_y`, `front_dock_max_y`, `safe_y`, `probe_start_z`, `probe_type` (including `no_probe`), `auto_home_leveling`.
+- **Common options:** `tool_count`, `kinematics_type`, `dock_x_travel`, `lock_retract_dist`, `lock_engage_dist`, `clear_y_dist`, `dock_extra_y`, `undock_pre_entry_offset`, `front_dock_max_y`, `safe_y`, `probe_start_z`, `probe_type` (including `no_probe`), `auto_home_leveling`.
 - **Sensors:** `toolhead_sensor_pin`; the **Enable Dock Sensors** switch, which saves at once; and each tool's dock sensor pin, shown while the switch is on.
 - **Probe options:** only the selected probe's.
 - **Save to dragonsnest.cfg** writes the visible fields (`DD_SET_CONFIG`). **Revert** reloads them. Values saved but not yet applied stay shown, and the **Restart Klipper** banner appears in Tool Control.
@@ -866,6 +868,7 @@ Every nozzle tests the same bed spot, because the tool's XY offset is applied wh
 | `clear_y_dist` | `70.0` | Sets the automatic `safe_y` (deepest dock Y + `clear_y_dist`) and the calibration wizard's pull-back before it homes. Docking and undocking pull back to `safe_y` |
 | `front_dock_max_y` | middle of Y travel | Highest allowed dock Y (inclusive): the [front dock zone](#front-dock-zone-front_dock_max_y) |
 | `safe_y` | deepest dock Y + `clear_y_dist` | Y line behind the docks: the first move of every drop-off / pick-up, and X travel only there or further back ([details](#safe-y-collision-avoidance-safe_y)) |
+| `undock_pre_entry_offset` | `5.0` | Undocking stops this far before the dock entry (`dock_y + 5`) to unlock, then moves fully in |
 | `dock_extra_y` | `0` | Extra `-Y` travel past the calibrated entry point to seat the bolts ([details](#dock-depth-dock_extra_y)) |
 | `panel_layout` | (none) | Panel dashboard layout, written by the panel (`DD_SAVE_LAYOUT`) |
 | `travel_speed` / `dock_speed` / `verify_speed` | `150` / `50` / `10` | mm/s |
@@ -921,7 +924,7 @@ Every nozzle tests the same bed spot, because the tool's XY offset is applied wh
 | Command | Description |
 |---|---|
 | `T0`..`Tn` | Change tool |
-| `DD_SELECT_TOOL TOOL=n` | Change tool; `TOOL=-1` parks the active tool |
+| `DD_SELECT_TOOL TOOL=n` / `DD_CHANGE_TOOL TOOL=n` | Change tool and return to where the change started; `TOOL=-1` docks the active tool and parks at the bed center |
 | `DD_SET_ACTIVE_TOOL TOOL=n` | Tell the plugin which tool is attached (no motion; `-1` = none); also clears a detached-tool error |
 | `DD_SET_OFFSET TOOL=n [X=] [Y=] [Z=]` | Set an offset by hand |
 | `DD_CALIBRATE_DOCKS [TOOL=n] [SINGLE=1]` | Dock calibration wizard; `SINGLE=1` calibrates only `TOOL` |
@@ -982,6 +985,7 @@ Errors appear in the console prefixed with `Dragons Den:`. Klipper config errors
 | `safe_y 60 must be behind the front dock zone: greater than front_dock_max_y 60` (startup or save) | `safe_y` not behind the front dock zone | Raise `safe_y`, or leave it unset |
 | `safe_y 400 is outside the Y axis (0 to 300)` | `safe_y` beyond `position_max` / below `position_min` | Use a value inside the Y travel |
 | `safe_y 10 must be behind the T0 dock (Y=10)` / `T1 dock Y=… is not in front of safe_y …` | A dock at or behind `safe_y` | Raise `safe_y` (or unset it), or recalibrate the dock |
+| `T1 undock stop Y=22.000 (dock_y + undock_pre_entry_offset) is not in front of safe_y 20 ...` | The 5 mm stop would be behind `safe_y` | Lower `undock_pre_entry_offset` or raise `safe_y` |
 | `T1 dock Y=1.000 minus dock_extra_y 2 is -1.000, beyond the Y minimum ...` | `dock_extra_y` would drive past the Y axis minimum | Lower `dock_extra_y`, or recalibrate the dock |
 | Hotend not fully seated / lock slide catches | Entry point calibrated with bolts flush, but `dock_extra_y` is 0 or too small | Raise `dock_extra_y` in small steps, check with `DD_TEST_DOCK` |
 | `T1 did not dock: the toolhead sensor still reports a hotend ...` | The hotend stayed on the toolhead (dock position, lock not released) | Check the hotend by hand, run `DD_SET_ACTIVE_TOOL`, then `DD_TEST_DOCK` and recalibrate the dock |

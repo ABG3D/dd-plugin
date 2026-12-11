@@ -437,6 +437,10 @@ class DragonsDen:
         # Calibration stores the entry point (bolt heads flush with the dock
         # entry holes); docking pushes this much further -Y to seat them
         self.dock_extra_y = config.getfloat('dock_extra_y', 0., minval=0.)
+        # Undocking stops this far short of the dock entry (dock_y + this)
+        # to unlock, then moves fully in (dock_y - dock_extra_y)
+        self.undock_pre_entry_offset = config.getfloat(
+            'undock_pre_entry_offset', 5., minval=0.)
         # Panel dashboard layout: "<card>:<width>:<height>,...", saved by
         # DD_SAVE_LAYOUT (read here so Klipper accepts the option)
         self.panel_layout = config.get('panel_layout', '').strip()
@@ -614,6 +618,8 @@ class DragonsDen:
         cmds = [
             ('DD_SELECT_TOOL', self.cmd_DD_SELECT_TOOL,
              "Dock the active tool and pick up TOOL (-1 parks only)"),
+            ('DD_CHANGE_TOOL', self.cmd_DD_SELECT_TOOL,
+             "Alias of DD_SELECT_TOOL"),
             ('DD_SET_ACTIVE_TOOL', self.cmd_DD_SET_ACTIVE_TOOL,
              "Tell Dragons Den which tool is attached (no motion)"),
             ('DD_SET_OFFSET', self.cmd_DD_SET_OFFSET,
@@ -1191,7 +1197,7 @@ class DragonsDen:
         leveling moves Z. Each step finishes before the next starts."""
         homed = self._homed_axes()
         if all(a in homed for a in axes):
-            return
+            return False
         level = self._leveling()
         self._respond("not homed: G28%s" % (
             ", %s, G28 Z" % (LEVELING_GCODE[level],) if level else ""))
@@ -1206,6 +1212,7 @@ class DragonsDen:
         if missing:
             raise self._error("homing did not home %s"
                               % (''.join(missing).upper(),))
+        return True
 
     def _bed_center(self):
         status = self._toolhead_status()
@@ -1293,6 +1300,12 @@ class DragonsDen:
                 "T%d dock Y=%.3f is not in front of safe_y %s: set safe_y"
                 " behind the docks" % (tool, self.state.docks[tool][1],
                                        _num(safe)))
+        pre = self.state.docks[tool][1] + self.undock_pre_entry_offset
+        if pre >= safe:
+            raise self._error(
+                "T%d undock stop Y=%.3f (dock_y + undock_pre_entry_offset)"
+                " is not in front of safe_y %s: lower undock_pre_entry_offset"
+                " or raise safe_y" % (tool, pre, _num(safe)))
 
     def _seat_y(self, dock_y):
         """Where the bolts sit fully in the dock: dock_extra_y past the
@@ -1968,26 +1981,30 @@ class DragonsDen:
             self._step(z=return_z, speed=self.z_speed)
 
     def _pickup_tool(self, tool, speed, travel_speed, return_z=None):
-        """Pick-up (undocking) of a hotend. Every step waits for the motion
-        queue before the next starts.
+        """Pick-up (undocking) of a hotend, entering the dock in two
+        stages. Every step waits for the motion queue before the next.
 
           1. Y to safe_y
-          2. align X to dock_x + dock_x_travel (the locked slot) and Z to
-             dock_z at safe_y, then -Y into the full dock position
-             dock_y - dock_extra_y
-          3. retract lock_retract_dist (3 mm): unlock, the hotend engages
-          4. X back by -dock_x_travel (+5 mm) to dock_x
-          5. pull straight back +Y to safe_y
-          6. extrude lock_engage_dist (0.5 mm): lock the hotend on
-        (7, offsets and park, is the caller's.)"""
+          2. align X to dock_x + dock_x_travel (the locked slot; Z to
+             dock_z on a floating gantry) at safe_y, then -Y to
+             dock_y + undock_pre_entry_offset: 5 mm short of the entry,
+             without dock_extra_y
+          3. retract lock_retract_dist (3 mm): unlock while short
+          4. -Y the rest of the way to dock_y - dock_extra_y: the hotend
+             seats fully onto the toolhead
+          5. X back by -dock_x_travel (+5 mm) to dock_x
+          6. pull straight back +Y to safe_y
+          7. extrude lock_engage_dist (0.5 mm): lock the hotend on
+        (8, offsets and the return, is the caller's.)"""
         x, y, z = self._dock_xyz(tool)
         self._safe_y_gate(travel_speed)                         # 1
         self._align(x + self.dock_x_travel, z, travel_speed)    # 2
-        self._step(y=self._seat_y(y), speed=speed)
+        self._step(y=y + self.undock_pre_entry_offset, speed=speed)
         self._lock_step(-self.lock_retract_dist, tool)          # 3
-        self._step(x=x, speed=speed)                            # 4
-        self._step(y=self._safe_y(), speed=speed)               # 5
-        self._lock_step(self.lock_engage_dist, tool)            # 6
+        self._step(y=self._seat_y(y), speed=speed)              # 4
+        self._step(x=x, speed=speed)                            # 5
+        self._step(y=self._safe_y(), speed=speed)               # 6
+        self._lock_step(self.lock_engage_dist, tool)            # 7
         if z is not None and return_z is not None:
             self._step(z=return_z, speed=self.z_speed)
 
@@ -2008,21 +2025,26 @@ class DragonsDen:
                 self._respond("warning: T%d offset is 0, 0, 0: calibrate it"
                               " (DD_CALIBRATE_OFFSETS) or set it in"
                               " dragonsnest.cfg" % (target,))
-        # Unhomed: G28 (+ leveling) instead of an error
-        self._ensure_homed()
+        # Unhomed: G28 (+ leveling) instead of an error. The position after
+        # homing isn't one to return to: such a swap parks instead
+        homed_now = self._ensure_homed()
         th = self.toolhead
         self._ensure_shared_extruder()
         self._run("SAVE_GCODE_STATE NAME=%s" % (TOOLCHANGE_STATE,))
         wait_temp = self._heater_handoff_start(current, target)
         th.wait_moves()
+        # Where the swap started: the new nozzle returns here at the end
         start = th.get_position()
+        saved = start[:3]
         safe_z = min(start[2] + self.z_hop, self._max_z())
         self._step(z=safe_z, speed=self.z_speed)
         self._changing = True
         try:
             if current >= 0:
+                # Direct swap: no Z move between drop-off and pick-up (on
+                # a floating gantry Z goes from one dock_z to the next)
                 self._dock_tool(current, self.dock_speed, self.travel_speed,
-                                return_z=safe_z)
+                                return_z=None if target >= 0 else safe_z)
                 self._verify_docked(current)
                 self.state.active_tool = -1
                 self._save()
@@ -2038,20 +2060,23 @@ class DragonsDen:
         old = self.state.offset(current)
         new = self.state.offset(target)
         delta = [n - o for n, o in zip(new, old)]
-        # During a print the next G-code continues from where the change
-        # started: go back there (shifted by the offset change). Otherwise
-        # nothing is queued: park at the bed center.
-        resume = target >= 0 and self._is_printing()
-        if resume:
-            self._travel_xy(start[0] + delta[0], start[1] + delta[1],
-                            self.travel_speed)
+        if target >= 0 and not homed_now:
+            # Back to the saved position with the new hotend's offsets
+            # applied: the new nozzle is where the old one was (XY at
+            # safe Z, via safe_y, then Z down last; kept inside the axes)
+            status = self._toolhead_status()
+            lo, hi = status['axis_minimum'], status['axis_maximum']
+            back = [min(max(saved[i] + delta[i], lo[i]), hi[i])
+                    for i in range(3)]
+            self._travel_xy(back[0], back[1], self.travel_speed)
+            self._step(z=back[2], speed=self.z_speed)
         else:
+            # nothing attached, or no position from before the swap
             self._park_center()
         self._run("RESTORE_GCODE_STATE NAME=%s MOVE=0" % (TOOLCHANGE_STATE,))
         self._run("SET_GCODE_OFFSET X_ADJUST=%.6f Y_ADJUST=%.6f Z_ADJUST=%.6f"
-                  " MOVE=%d MOVE_SPEED=%.3f"
-                  % (delta[0], delta[1], delta[2], 1 if resume else 0,
-                     self.z_speed))
+                  " MOVE=0 MOVE_SPEED=%.3f"
+                  % (delta[0], delta[1], delta[2], self.z_speed))
         th.wait_moves()
         if target >= 0:
             self._apply_tool_tuning(target)
@@ -2944,6 +2969,7 @@ SETTINGS = {
     'auto_home_leveling': {'kind': 'choice', 'choices': tuple(LEVELING)},
     'clear_y_dist': {'kind': 'float', 'above': 0.},
     'dock_extra_y': {'kind': 'float', 'min': 0.},
+    'undock_pre_entry_offset': {'kind': 'float', 'min': 0.},
     'front_dock_max_y': {'kind': 'float', 'optional': True},
     'safe_y': {'kind': 'float', 'optional': True},
     'probe_start_z': {'kind': 'float', 'above': 0.},

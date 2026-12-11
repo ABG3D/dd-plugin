@@ -34,14 +34,15 @@ A change from `T0` to `T1` (every step finishes, `wait_moves()`, before the next
    5. Retract `lock_retract_dist` (default 3 mm) on the shared extruder: unlock.
    6. Pull straight back `+Y` to `safe_y`.
    7. Extrude `lock_engage_dist` (default 0.5 mm): lock.
-3. **Undock T1** (pick-up):
+3. **Undock T1** (pick-up), with no Z move after the drop-off:
    1. Move Y to `safe_y`.
-   2. Align X to the locked slot `dock_x + dock_x_travel` (and Z) at `safe_y`, then move `-Y` into the full dock position `dock_y - dock_extra_y`.
-   3. Retract `lock_retract_dist` (3 mm): unlock, so the hotend engages fully.
-   4. Slide X back +5 mm to `dock_x`.
-   5. Pull straight back `+Y` to `safe_y`.
-   6. Extrude `lock_engage_dist` (0.5 mm): lock the hotend onto the toolhead.
-4. **Finish.** Apply T1's offsets, pressure advance and retraction. Outside a print, park at the bed center; during a print, return to where the change started (both via `safe_y`). `RESTORE_GCODE_STATE`, then wait for T1's heater if it was heating.
+   2. Align X to the locked slot `dock_x + dock_x_travel` (and Z) at `safe_y`, then move `-Y` into the dock, stopping 5 mm short (`dock_y + undock_pre_entry_offset`).
+   3. Retract `lock_retract_dist` (3 mm): unlock while short.
+   4. Move `-Y` fully in to `dock_y - dock_extra_y`, so the hotend seats on the toolhead.
+   5. Slide X back +5 mm to `dock_x`.
+   6. Pull straight back `+Y` to `safe_y`.
+   7. Extrude `lock_engage_dist` (0.5 mm): lock the hotend onto the toolhead.
+4. **Finish.** Apply T1's offsets, pressure advance and retraction, then return to the position saved at the start of the swap (X/Y via `safe_y`, then Z), so T1's nozzle is where T0's was. A park-only change (`TOOL=-1`) or a swap that had to home first parks at the bed center. `RESTORE_GCODE_STATE`, then wait for T1's heater if it was heating.
 
 With sensors, each drop-off and pick-up is checked. Offsets come from the calibration wizards or, with `probe_type: no_probe`, from values you enter. See the [tool change sequence](documentation/README.md#tool-change-sequence) for the details.
 

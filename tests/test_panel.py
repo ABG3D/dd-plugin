@@ -184,7 +184,7 @@ def test_test_dock_slow_front_plus_y(tmp_path):
     targets = [m[0] for m in th.moves]
     z = targets[0][2]                               # z hop first
     assert [t[:2] for t in targets[1:]] == [
-        (150., 80.), (120., 80.), (120., 10.), (115., 10.), (115., 10.),
+        (101., 80.), (120., 80.), (120., 10.), (115., 10.), (115., 10.),
         (115., 80.), (115., 80.), (150., 150.)]    # Y gate first
     assert all(t[2] == z for t in targets)
     es = [t[3] for t in targets]

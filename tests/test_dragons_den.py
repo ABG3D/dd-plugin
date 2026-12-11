@@ -428,16 +428,17 @@ def setup_tools(printer, den, floating=False):
 
 
 def test_tool_change_fixed_gantry(tmp_path):
-    """The exact 7-step docking and 6-step undocking sequences, each move
-    finished (wait_moves) before the next; not printing, so the toolhead
-    parks at the bed center afterwards."""
+    """The exact docking and two-stage undocking sequences, each move
+    finished (wait_moves) before the next, no Z move between them, then
+    back to the saved position with the new offsets."""
     printer, den = make(tmp_path, tool_count=3)
     setup_tools(printer, den)
     g, th = printer.gcode, printer.toolhead
     # safe_y unset: the deepest dock Y 10 + clear_y_dist 70 = 80
     assert den.get_status()['safe_y_effective'] == 80.
-    assert (den.lock_retract_dist, den.lock_engage_dist) == (3., .5)
-    g.run("T1")
+    assert (den.lock_retract_dist, den.lock_engage_dist,
+            den.undock_pre_entry_offset) == (3., .5, 5.)
+    g.run("T1")                       # saved position: (100, 100, 20)
     D, T, L = den.dock_speed, den.travel_speed, den.lock_speed
     assert th.moves == [
         ((100., 100., 25., 0.), den.z_speed),       # z hop
@@ -449,20 +450,23 @@ def test_tool_change_fixed_gantry(tmp_path):
         ((45., 10., 25., -3.), L),                  # 5. retract 3: unlock
         ((45., 80., 25., -3.), D),                  # 6. +Y back to safe_y
         ((45., 80., 25., -2.5), L),                 # 7. extrude 0.5: lock
-        # Undocking T1
+        # Undocking T1 (no Z move in between)
         ((45., 80., 25., -2.5), T),                 # 1. Y to safe_y
         ((115., 80., 25., -2.5), T),                # 2. X to the locked slot
-        ((115., 10., 25., -2.5), D),                # 2. -Y into the dock
-        ((115., 10., 25., -5.5), L),                # 3. retract 3: unlock
-        ((120., 10., 25., -5.5), D),                # 4. X +5 to dock_x
-        ((120., 80., 25., -5.5), D),                # 5. +Y back to safe_y
-        ((120., 80., 25., -5.), L),                 # 6. extrude 0.5: lock
-        ((150., 150., 25., -5.), T),                # 7. park at bed center
+        ((115., 15., 25., -2.5), D),                # 2. -Y, stop 5 mm short
+        ((115., 15., 25., -5.5), L),                # 3. retract 3: unlock
+        ((115., 10., 25., -5.5), D),                # 4. -Y fully in
+        ((120., 10., 25., -5.5), D),                # 5. X +5 to dock_x
+        ((120., 80., 25., -5.5), D),                # 6. +Y back to safe_y
+        ((120., 80., 25., -5.), L),                 # 7. extrude 0.5: lock
+        # 8. back to the saved position + T1's offset (1, -0.5, 0.2)
+        ((101., 99.5, 25., -5.), T),
+        ((101., 99.5, 20.2, -5.), den.z_speed),
     ]
     assert_blocking(th)
     assert g.scripts[-3] == ("RESTORE_GCODE_STATE"
                              " NAME=_dragons_den_toolchange MOVE=0")
-    # parked: the offset applies without moving
+    # already there: the offset applies without moving
     assert g.scripts[-2] == ("SET_GCODE_OFFSET X_ADJUST=1.000000"
                              " Y_ADJUST=-0.500000 Z_ADJUST=0.200000 MOVE=0"
                              " MOVE_SPEED=15.000")
@@ -478,19 +482,73 @@ def test_tool_change_fixed_gantry(tmp_path):
     assert den.state.active_tool == 2
 
 
-def test_tool_change_while_printing_returns_to_the_print(tmp_path):
-    """Mid-print the next G-code continues from where the change started:
-    back there, shifted by the offset change (MOVE=1), not the bed
-    center."""
+def test_tool_change_returns_to_saved_position(tmp_path):
+    """Printing or not, the new nozzle goes back to where the old one was:
+    saved X/Y at safe Z (via safe_y), then Z down to the saved Z, all
+    shifted by the offset change."""
     printer, den = make(tmp_path, tool_count=3)
     setup_tools(printer, den)
     printer.add_print_stats().state = 'printing'
     g, th = printer.gcode, printer.toolhead
+    th.manual_move([180., 140., 12.], 100.)
+    th.moves.clear()
     g.run("T1")
-    assert th.moves[-2][0][:2] == (120., 80.)      # pulled out of T1's dock
-    assert th.moves[-1][0][:3] == (101., 99.5, 25.)
+    assert th.moves[-3][0][:3] == (120., 80., 17.)     # locked, at safe_y
+    assert th.moves[-2][0][:3] == (181., 139.5, 17.)   # XY at safe Z
+    assert th.moves[-1][0][:3] == (181., 139.5, 12.2)  # then Z
     assert_blocking(th)
-    assert g.scripts[-2].endswith("MOVE=1 MOVE_SPEED=15.000")
+    assert g.scripts[-2].endswith("MOVE=0 MOVE_SPEED=15.000")
+
+
+def test_no_z_move_between_dock_and_undock(tmp_path):
+    """Fixed gantry: the only Z moves are the hop and the final return."""
+    printer, den = make(tmp_path, tool_count=3)
+    setup_tools(printer, den)
+    th = printer.toolhead
+    printer.gcode.run("T2")
+    zs = [m[0][2] for m in th.moves]
+    assert zs[0] == 25. and zs[-1] == pytest.approx(19.9)   # T2 z -0.1
+    assert set(zs[:-1]) == {25.}
+
+
+def test_undock_two_stage_entry_with_dock_extra_y(tmp_path):
+    printer, den = make(tmp_path, tool_count=3, dock_extra_y=2,
+                        undock_pre_entry_offset=4)
+    setup_tools(printer, den)
+    th = printer.toolhead
+    printer.gcode.run("DD_SELECT_TOOL TOOL=-1")
+    th.moves.clear()
+    th.events.clear()
+    printer.gcode.run("DD_CHANGE_TOOL TOOL=1")          # alias
+    moves = [m[0] for m in th.moves]
+    stop = [m[:2] for m in moves].index((115., 14.))    # dock_y + 4
+    assert moves[stop + 1][:2] == (115., 14.)           # unlock while short
+    assert moves[stop + 1][3] - moves[stop][3] == -3.
+    assert moves[stop + 2][:2] == (115., 8.)            # fully in: 10 - 2
+    assert moves[stop + 3][:2] == (120., 8.)            # X +5
+    assert moves[stop + 4][:2] == (120., 80.)           # back to safe_y
+    assert moves[stop + 5][3] - moves[stop + 4][3] == .5
+    assert_blocking(th)
+    assert den.state.active_tool == 1
+
+
+def test_undock_stop_must_be_in_front_of_safe_y(tmp_path):
+    printer, den = make(tmp_path, tool_count=3, safe_y=20,
+                        undock_pre_entry_offset=12)
+    setup_tools(printer, den)
+    with pytest.raises(CommandError, match="undock stop Y=22.000"):
+        printer.gcode.run("T1")
+    assert printer.toolhead.moves == []
+    printer.gcode.run("DD_SET_CONFIG UNDOCK_PRE_ENTRY_OFFSET=3")
+    assert read_cfg(nest_path(tmp_path))['dragons_den'][
+        'undock_pre_entry_offset'] == '3'
+
+
+def test_swap_after_auto_home_parks_at_center(tmp_path):
+    """Unhomed: the position after G28 isn't one to go back to"""
+    printer, den, _ = unhomed_tools(tmp_path)
+    printer.gcode.run("T1")
+    assert printer.toolhead.moves[-1][0][:2] == (150., 150.)
 
 
 def test_park_only_goes_to_bed_center(tmp_path):
@@ -514,8 +572,12 @@ def test_tool_change_floating_gantry(tmp_path):
     ys = [m[0][1] for m in th.moves]
     assert zs[:4] == [25., 25., 40., 40.]     # hop, Y gate, rise to dock Z
     assert ys[1] == 80.                       # gate before any Z or X
-    assert 41. in zs                          # T2 dock Z
-    assert zs[-1] == 25.                      # back to safe Z
+    # docking T0 at Z 40, then straight to T2's dock Z 41: no Z hop
+    # back to the safe plane in between
+    between = zs[zs.index(40.):zs.index(41.) + 1]
+    assert set(between) == {40., 41.}
+    assert zs[-2] == 25.                      # safe Z, then the saved Z
+    assert zs[-1] == pytest.approx(19.9)      # + T2's z offset -0.1
     assert den.state.active_tool == 2
 
 
@@ -2084,8 +2146,9 @@ def test_hash_color_line_is_a_comment_in_klipper(tmp_path):
 ######################################################################
 
 def test_tool_change_with_dock_extra_y(tmp_path):
-    """Docking pushes on dock_extra_y past the entry point; undocking goes
-    straight into that full dock position."""
+    """Docking pushes on dock_extra_y past the entry point; undocking
+    stops 5 mm short, unlocks, then goes fully in to dock_y -
+    dock_extra_y."""
     printer, den = make(tmp_path, tool_count=3, dock_extra_y=2)
     setup_tools(printer, den)
     g, th = printer.gcode, printer.toolhead
@@ -2102,12 +2165,14 @@ def test_tool_change_with_dock_extra_y(tmp_path):
         (45., 80., 25., -2.5),                      # 7. lock
         (45., 80., 25., -2.5),                      # 1. Y to safe_y
         (115., 80., 25., -2.5),                     # 2. X to the slot
-        (115., 8., 25., -2.5),                      # 2. -Y to dock_y - 2
-        (115., 8., 25., -5.5),                      # 3. unlock
-        (120., 8., 25., -5.5),                      # 4. X +5
-        (120., 80., 25., -5.5),                     # 5. back to safe_y
-        (120., 80., 25., -5.),                      # 6. lock
-        (150., 150., 25., -5.),                     # 7. bed center
+        (115., 15., 25., -2.5),                     # 2. stop at dock_y + 5
+        (115., 15., 25., -5.5),                     # 3. unlock
+        (115., 8., 25., -5.5),                      # 4. fully in: 10 - 2
+        (120., 8., 25., -5.5),                      # 5. X +5
+        (120., 80., 25., -5.5),                     # 6. back to safe_y
+        (120., 80., 25., -5.),                      # 7. lock
+        (101., 99.5, 25., -5.),                     # 8. saved XY + offset
+        (101., 99.5, 20.2, -5.),                    # 8. saved Z + offset
     ]
     assert_blocking(th)
 
@@ -2376,7 +2441,7 @@ def test_safe_y_gate_is_first_and_x_only_behind_it(tmp_path):
     lock = moves.index((45., 120., 25., -2.5))
     assert moves[lock + 1] == (45., 120., 25., -2.5)
     assert moves[lock + 2] == (115., 120., 25., -2.5)
-    assert moves[lock + 3] == (115., 10., 25., -2.5)
+    assert moves[lock + 3] == (115., 15., 25., -2.5)    # 5 mm short
     assert (120., 120., 25., -5.5) in moves             # undock pull-back
     assert_blocking(th)
     # X travel only happens at or behind safe_y; in front of it the only
@@ -2405,9 +2470,10 @@ def test_safe_y_park_and_resume_stay_behind_it(tmp_path):
     th = printer.toolhead
     printer.gcode.run("T1")
     moves = [m[0] for m in th.moves]
-    # back to the print start (100, 99.5): X at safe_y, then Y last
-    assert moves[-2][:2] == (101., 120.)
-    assert moves[-1][:2] == (101., 99.5)
+    # back to the saved (100, 100) + offset: X at safe_y, then Y, then Z
+    assert moves[-3][:3] == (101., 120., 25.)
+    assert moves[-2][:3] == (101., 99.5, 25.)
+    assert moves[-1][:3] == (101., 99.5, 20.2)
 
 
 @pytest.mark.parametrize('opts, problem', [
