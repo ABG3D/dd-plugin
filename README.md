@@ -27,20 +27,20 @@ A change from `T0` to `T1` (every step finishes before the next starts):
 
 1. **Prepare.** If the printer isn't homed: `G28`, then `Z_TILT_ADJUST` or `QUAD_GANTRY_LEVEL` if configured, and `G28 Z`. Then `SAVE_GCODE_STATE` and a Z hop of `z_hop` (default 5 mm). If the two hotends have different heaters, `T1` starts heating while still docked.
 2. **Drop off T0.**
-   1. Travel in front of the dock, `(dock_x, dock_y + clear_y_dist)`; on a floating gantry also to `dock_z`.
+   1. Move in Y only to `safe_y` (behind the docks) and wait for it; X then moves only along `safe_y`. Travel to the dock there, then straight `-Y` to `(dock_x, dock_y + clear_y_dist)`; on a floating gantry also to `dock_z`.
    2. Move `-Y` to the entry point, then on by `dock_extra_y` if set.
    3. Slide X by `dock_x_travel` (default -5 mm) into the dock slot.
    4. Retract the shared extruder `lock_retract_dist` (default 3 mm) to unlock the hotend.
    5. Pull straight back `+clear_y_dist` (default 70 mm).
    6. Extrude `lock_engage_dist` (default 2 mm) to reset the lock.
 3. **Pick up T1.**
-   1. Staging point `(dock_x + dock_x_travel, dock_y + clear_y_dist)`.
+   1. Y to `safe_y` again, X along it, then straight `-Y` to the staging point `(dock_x + dock_x_travel, dock_y + clear_y_dist)`.
    2. Move `-Y` to the entry point, then on by `dock_extra_y` if set.
    3. Retract `lock_retract_dist` so the hotend seats.
    4. Slide X back out of the slot (+5 mm).
    5. Extrude `lock_engage_dist` to lock the hotend on.
    6. Pull straight back `+clear_y_dist`.
-4. **Finish.** Apply T1's offsets, pressure advance and retraction. Outside a print, park at the bed center; during a print, return to where the change started. `RESTORE_GCODE_STATE`, then wait for T1's heater if it was heating.
+4. **Finish.** Apply T1's offsets, pressure advance and retraction. Outside a print, park at the bed center; during a print, return to where the change started (both via `safe_y`). `RESTORE_GCODE_STATE`, then wait for T1's heater if it was heating.
 
 With sensors, each drop-off and pick-up is checked. Offsets come from the calibration wizards or, with `probe_type: no_probe`, from values you enter. See the [tool change sequence](documentation/README.md#tool-change-sequence) for the details.
 

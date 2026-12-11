@@ -278,10 +278,10 @@ def test_dock_calibration_fixed_gantry(tmp_path):
     g.run("DD_RESPOND ACTION=verify_yes")
     targets = [m[0] for m in th.moves]
     assert [t[:2] for t in targets] == [
-        (50., 80.), (50., 10.), (45., 10.), (45., 10.), (45., 80.),
-        (45., 80.), (150., 150.)]
+        (300., 80.), (50., 80.), (50., 10.), (45., 10.), (45., 10.),
+        (45., 80.), (45., 80.), (150., 150.)]      # Y gate first
     assert e_steps(th) == [-3., 2.]                # unlock, reset
-    assert all(m[1] == den.verify_speed for m in th.moves[:3])
+    assert all(m[1] == den.verify_speed for m in th.moves[:4])
     assert_blocking(th)
     assert den.state.active_tool == -1
 
@@ -316,9 +316,10 @@ def test_dock_calibration_floating_gantry(tmp_path):
     th.moves.clear()
     g.run("DD_RESPOND ACTION=verify_yes")
     targets = [m[0] for m in th.moves]
-    assert targets[0][:3] == pytest.approx((300., 300., 30.))  # rise first
-    assert targets[1][:3] == pytest.approx((60., 90., 30.))    # approach +Y
-    assert targets[2][:3] == pytest.approx((60., 20., 30.))    # enter -Y
+    assert targets[0][:3] == pytest.approx((300., 90., 0.))    # Y gate first
+    assert targets[1][:3] == pytest.approx((300., 90., 30.))   # then rise
+    assert targets[2][:3] == pytest.approx((60., 90., 30.))    # X at safe_y
+    assert targets[3][:3] == pytest.approx((60., 20., 30.))    # enter -Y
     assert targets[-3][:3] == pytest.approx((55., 90., 30.))   # pull out +Y
     assert targets[-2][:3] == pytest.approx((55., 90., 30.))   # reset lock
     assert targets[-1][:2] == pytest.approx((150., 150.))      # bed center
@@ -433,16 +434,20 @@ def test_tool_change_fixed_gantry(tmp_path):
     setup_tools(printer, den)
     g, th = printer.gcode, printer.toolhead
     g.run("T1")
+    # safe_y is unset: the deepest dock Y 10 + clear_y_dist 70 = 80
+    assert den.get_status()['safe_y_effective'] == 80.
     assert [m[0] for m in th.moves] == [
         (100., 100., 25., 0.),                      # z hop
         # Drop-off T0
-        (50., 80., 25., 0.),                        # in front of the dock
+        (100., 80., 25., 0.),                       # gate: Y to safe_y
+        (50., 80., 25., 0.),                        # X at safe_y, in front
         (50., 10., 25., 0.),                        # 1. -Y to the entry point
         (45., 10., 25., 0.),                        # 2. X slide into the slot
         (45., 10., 25., -3.),                       # 3. retract: unlock
         (45., 80., 25., -3.),                       # 4. +clear_y_dist
         (45., 80., 25., -1.),                       # 5. extrude: reset lock
         # Pick-up T1
+        (45., 80., 25., -1.),                       # gate: Y to safe_y
         (115., 80., 25., -1.),                      # 1. staging point
         (115., 10., 25., -1.),                      # 2. -Y to dock_y
         (115., 10., 25., -4.),                      # 4. retract: unlock
@@ -503,7 +508,9 @@ def test_tool_change_floating_gantry(tmp_path):
     th = printer.toolhead
     printer.gcode.run("T2")
     zs = [m[0][2] for m in th.moves]
-    assert zs[:3] == [25., 40., 40.]          # hop, rise to T0 dock Z, approach
+    ys = [m[0][1] for m in th.moves]
+    assert zs[:4] == [25., 25., 40., 40.]     # hop, Y gate, rise to dock Z
+    assert ys[1] == 80.                       # gate before any Z or X
     assert 41. in zs                          # T2 dock Z
     assert zs[-1] == 25.                      # back to safe Z
     assert den.state.active_tool == 2
@@ -531,7 +538,9 @@ def test_park_and_pickup_from_empty(tmp_path):
     printer.toolhead.moves.clear()
     g.run("T1")
     assert den.state.active_tool == 1
-    assert printer.toolhead.moves[1][0][:2] == (115., 80.)   # straight pickup
+    moves = [m[0][:2] for m in printer.toolhead.moves]
+    assert moves[1] == (150., 80.)            # gate: Y to safe_y first
+    assert moves[2] == (115., 80.)            # then X, at safe_y
 
 
 def test_tool_change_errors(tmp_path):
@@ -2080,6 +2089,7 @@ def test_tool_change_with_dock_extra_y(tmp_path):
     g.run("T1")
     assert [m[0] for m in th.moves] == [
         (100., 100., 25., 0.),                      # z hop
+        (100., 80., 25., 0.),                       # gate: Y to safe_y
         (50., 80., 25., 0.),                        # T0 approach
         (50., 10., 25., 0.),                        # 1. entry point
         (50., 8., 25., 0.),                         # 1. seat: -dock_extra_y
@@ -2087,6 +2097,7 @@ def test_tool_change_with_dock_extra_y(tmp_path):
         (45., 8., 25., -3.),                        # 3. unlock
         (45., 78., 25., -3.),                       # 4. +clear_y_dist
         (45., 78., 25., -1.),                       # 5. reset lock
+        (45., 80., 25., -1.),                       # gate: Y to safe_y
         (115., 80., 25., -1.),                      # 1. T1 staging point
         (115., 10., 25., -1.),                      # 2. entry point
         (115., 8., 25., -1.),                       # 3. engagement depth
@@ -2094,6 +2105,7 @@ def test_tool_change_with_dock_extra_y(tmp_path):
         (120., 8., 25., -4.),                       # 5. X+ exit
         (120., 8., 25., -2.),                       # 6. lock
         (120., 78., 25., -2.),                      # 7. +clear_y_dist
+        (120., 80., 25., -2.),                      # up to safe_y first
         (150., 150., 25., -2.),                     # 8. bed center
     ]
     assert_blocking(th)
@@ -2338,3 +2350,116 @@ def test_zero_offset_warning_with_a_probe(tmp_path):
     den.state.offsets[2] = [0., 0., 0.]
     printer.gcode.run("T2")
     assert any("T2 offset is 0, 0, 0" in m for m in printer.gcode.info)
+
+
+######################################################################
+# safe_y: the Y gate before every drop-off and pick-up
+######################################################################
+
+def test_safe_y_gate_is_first_and_x_only_behind_it(tmp_path):
+    printer, den = make(tmp_path, tool_count=3, safe_y=120)
+    setup_tools(printer, den)
+    th = printer.toolhead
+    printer.gcode.run("T1")
+    moves = [m[0] for m in th.moves]
+    assert moves[0] == (100., 100., 25., 0.)            # z hop (lift only)
+    # drop-off: Y to safe_y first, waited for, before any X or Z move
+    assert moves[1] == (100., 120., 25., 0.)
+    assert th.events[th.events.index(('move', moves[1])) + 1] == ('wait',)
+    assert moves[2] == (50., 120., 25., 0.)             # X at safe_y
+    assert moves[3] == (50., 80., 25., 0.)              # then straight -Y
+    # pick-up: the gate again right after the drop-off's reset lock move
+    reset = moves.index((45., 80., 25., -1.))
+    assert moves[reset + 1] == (45., 120., 25., -1.)
+    assert moves[reset + 2] == (115., 120., 25., -1.)
+    assert moves[reset + 3] == (115., 80., 25., -1.)
+    assert_blocking(th)
+    # X travel only happens at or behind safe_y; in front of it the only
+    # X moves are the dock_x_travel slides inside a dock (Y = dock_y)
+    for a, b in zip(moves, moves[1:]):
+        if a[0] != b[0] and not (a[1] >= 120. and b[1] >= 120.):
+            assert a[1] == b[1] == 10. and abs(b[0] - a[0]) == 5., (a, b)
+
+
+def test_safe_y_gate_when_already_behind(tmp_path):
+    """Toolhead behind safe_y: the gate is a straight Y move to it"""
+    printer, den = make(tmp_path, tool_count=3, safe_y=90)
+    setup_tools(printer, den)
+    printer.toolhead.manual_move([100., 250., 20.], 100.)
+    printer.toolhead.moves.clear()
+    printer.gcode.run("DD_SELECT_TOOL TOOL=-1")
+    moves = [m[0] for m in printer.toolhead.moves]
+    assert moves[1][:2] == (100., 90.)                  # gate
+    assert moves[2][:2] == (50., 90.)
+
+
+def test_safe_y_park_and_resume_stay_behind_it(tmp_path):
+    printer, den = make(tmp_path, tool_count=3, safe_y=120)
+    setup_tools(printer, den)
+    printer.add_print_stats().state = 'printing'
+    th = printer.toolhead
+    printer.gcode.run("T1")
+    moves = [m[0] for m in th.moves]
+    # back to the print start (100, 99.5): X at safe_y, then Y last
+    assert moves[-2][:2] == (101., 120.)
+    assert moves[-1][:2] == (101., 99.5)
+
+
+@pytest.mark.parametrize('opts, problem', [
+    ({'safe_y': 400}, "outside the Y axis"),
+    ({'safe_y': -5}, "outside the Y axis"),
+    ({'safe_y': 60, 'front_dock_max_y': 60}, "greater than front_dock_max_y"),
+])
+def test_safe_y_startup_validation(tmp_path, opts, problem):
+    with pytest.raises(ConfigError, match=problem):
+        make(tmp_path, **opts)
+
+
+def test_safe_y_must_be_behind_saved_docks(tmp_path):
+    printer, den = make(tmp_path, tool_count=3)
+    setup_tools(printer, den)                           # docks at Y=10
+    den._save()
+    path = nest_path(tmp_path)
+    cfg = read_cfg(path)
+    printer2 = FakePrinter(str(tmp_path / "printer.cfg"))
+    with pytest.raises(ConfigError, match="behind the T0 dock"):
+        dragons_den.load_config(FakeConfig(printer2, dict(
+            BASE_OPTIONS, tool_count=3, safe_y=10)))
+        printer2.send_event("klippy:connect")
+    assert cfg['dd_tool T1']['dock_y'] == '10'
+
+
+def test_safe_y_saved_and_checked(tmp_path):
+    printer, den = make(tmp_path, tool_count=3, front_dock_max_y=60)
+    setup_tools(printer, den)
+    g = printer.gcode
+    g.run("DD_SET_CONFIG SAFE_Y=110")
+    assert read_cfg(nest_path(tmp_path))['dragons_den']['safe_y'] == '110'
+    with pytest.raises(CommandError, match="greater than front_dock_max_y"):
+        g.run("DD_SET_CONFIG SAFE_Y=50")
+    with pytest.raises(CommandError, match="outside the Y axis"):
+        g.run("DD_SET_CONFIG SAFE_Y=301")
+    # raising the front zone past safe_y is refused too
+    den.safe_y = 110.
+    with pytest.raises(CommandError, match="greater than front_dock_max_y"):
+        g.run("DD_SET_CONFIG FRONT_DOCK_MAX_Y=115")
+    g.run("DD_SET_CONFIG SAFE_Y=none")                  # back to automatic
+    assert 'safe_y' not in read_cfg(nest_path(tmp_path))['dragons_den']
+
+
+def test_dock_behind_safe_y_is_refused(tmp_path):
+    printer, den = make(tmp_path, tool_count=3, safe_y=100)
+    setup_tools(printer, den)
+    den.state.docks[1] = [120., 100., None]             # front zone allows it
+    with pytest.raises(CommandError, match="not in front of safe_y"):
+        printer.gcode.run("T1")
+    assert printer.toolhead.moves == []
+
+
+def test_safe_y_default_from_docks(tmp_path):
+    printer, den = make(tmp_path, tool_count=3)
+    setup_tools(printer, den)
+    den.state.docks[2] = [190., 25., None]
+    assert den.get_status()['safe_y_effective'] == 95.  # 25 + 70
+    den.state.docks[2] = [190., 260., None]
+    assert den._safe_y() == 300.                        # capped at Y max

@@ -443,6 +443,10 @@ class DragonsDen:
         # Docks sit on a front-mounted dock bar (low Y). Defaults to the
         # front half of the Y axis when not set.
         self.front_dock_max_y = config.getfloat('front_dock_max_y', None)
+        # Y line behind the docks: every drop-off and pick-up starts with a
+        # move to it, and X travel happens only there or further back.
+        # Unset: the deepest dock's Y + clear_y_dist
+        self.safe_y = config.getfloat('safe_y', None)
         self.probe_type = config.getchoice('probe_type', PROBE_TYPES,
                                            'usb_camera')
         # Motion
@@ -695,6 +699,9 @@ class DragonsDen:
                 self.gcode.register_command(
                     name, self._make_temp_cmd(name, name == 'M109'))
         self._install_extrude_gate(extruder)
+        err = self._safe_y_problem(self.safe_y, self.front_dock_max_y)
+        if err:
+            raise self.printer.config_error("dragons_den: " + err)
         if self.auto_home_leveling in LEVELING_GCODE and \
                 self.printer.lookup_object(self.auto_home_leveling,
                                            None) is None:
@@ -1103,6 +1110,7 @@ class DragonsDen:
             'sensor_list': self._sensor_list(eventtime),
             'panel_layout': self.panel_layout,
             'dock_extra_y': self.dock_extra_y,
+            'safe_y_effective': self._safe_y(),
             'auto_home_leveling_active': self._leveling() or 'none',
             'kinematics_type': self.kinematics_type,
             'probe_type': self.probe_type,
@@ -1205,7 +1213,11 @@ class DragonsDen:
         return (mins[0] + maxs[0]) / 2., (mins[1] + maxs[1]) / 2.
 
     def _step(self, x=None, y=None, z=None, speed=None):
-        """One move of a dock / pickup sequence, finished before the next"""
+        """One move of a dock / pickup sequence, finished before the next
+        (a move to where the toolhead already is is skipped)"""
+        pos = self.toolhead.get_position()
+        if all(v is None or v == pos[i] for i, v in enumerate((x, y, z))):
+            return
         self._move(x=x, y=y, z=z, speed=speed)
         self.toolhead.wait_moves()
 
@@ -1216,7 +1228,58 @@ class DragonsDen:
 
     def _park_center(self, speed=None):
         x, y = self._bed_center()
-        self._step(x=x, y=y, speed=speed or self.travel_speed)
+        self._travel_xy(x, y, speed or self.travel_speed)
+
+    def _safe_y_problem(self, safe_y, front_max, docks=None):
+        """Why safe_y (None: unset) can't be used, or None. It must be
+        inside the Y axis and behind the front dock zone and every dock."""
+        if safe_y is None:
+            return None
+        status = self._toolhead_status()
+        y_min = status['axis_minimum'][1]
+        y_max = status['axis_maximum'][1]
+        if not y_min <= safe_y <= y_max:
+            return ("safe_y %s is outside the Y axis (%s to %s)"
+                    % (_num(safe_y), _num(y_min), _num(y_max)))
+        if front_max is not None and safe_y <= front_max:
+            return ("safe_y %s must be behind the front dock zone:"
+                    " greater than front_dock_max_y %s"
+                    % (_num(safe_y), _num(front_max)))
+        docks = self.state.docks if docks is None else docks
+        for tool, dock in sorted(docks.items()):
+            if safe_y <= dock[1]:
+                return ("safe_y %s must be behind the T%d dock (Y=%s)"
+                        % (_num(safe_y), tool, _num(dock[1])))
+        return None
+
+    def _safe_y(self):
+        """safe_y, or (unset) the deepest dock's Y + clear_y_dist, capped
+        at the end of the Y axis"""
+        if self.safe_y is not None:
+            return self.safe_y
+        y_max = self._toolhead_status()['axis_maximum'][1]
+        ys = [d[1] for d in self.state.docks.values()]
+        if not ys:
+            return y_max
+        return min(max(ys) + self.clear_y_dist, y_max)
+
+    def _safe_y_gate(self, speed=None):
+        """First move of every drop-off and pick-up: Y only, to safe_y,
+        finished before anything moves in X or Z"""
+        self._move(y=self._safe_y(), speed=speed or self.travel_speed)
+        self.toolhead.wait_moves()
+
+    def _travel_xy(self, x, y, speed):
+        """XY travel that never moves X in front of safe_y: up to safe_y
+        first if needed, X there, then Y last if the target is in front"""
+        safe = self._safe_y()
+        if self.toolhead.get_position()[1] < safe:
+            self._step(y=safe, speed=speed)
+        if y >= safe:
+            self._step(x=x, y=y, speed=speed)
+        else:
+            self._step(x=x, speed=speed)
+            self._step(y=y, speed=speed)
 
     def _require_dock(self, tool):
         if tool not in self.state.docks:
@@ -1224,6 +1287,12 @@ class DragonsDen:
                               " (run DD_CALIBRATE_DOCKS)" % (tool,))
         self._check_front_dock(tool, self.state.docks[tool][1])
         self._check_seat_y(tool, self.state.docks[tool][1])
+        safe = self._safe_y()
+        if self.state.docks[tool][1] >= safe:
+            raise self._error(
+                "T%d dock Y=%.3f is not in front of safe_y %s: set safe_y"
+                " behind the docks" % (tool, self.state.docks[tool][1],
+                                       _num(safe)))
 
     def _seat_y(self, dock_y):
         """Where the bolts sit fully in the dock: dock_extra_y past the
@@ -1858,13 +1927,15 @@ class DragonsDen:
         return x, y, (z if self.floating else None)
 
     def _approach(self, x, y, z, travel_speed):
-        """Travel to the approach point in front of a dock. On a floating
-        gantry rise to dock Z before the XY travel if it is higher."""
+        """From safe_y (the gate) to the approach point in front of a dock:
+        X at safe_y, then straight -Y. On a floating gantry Z goes to
+        dock_z before the Y move (rising before the X travel if higher)."""
         if z is not None and z > self.toolhead.get_position()[2]:
             self._step(z=z, speed=self.z_speed)
-        self._step(x=x, y=y, speed=travel_speed)
+        self._step(x=x, speed=travel_speed)
         if z is not None and z != self.toolhead.get_position()[2]:
             self._step(z=z, speed=self.z_speed)
+        self._step(y=y, speed=travel_speed)
 
     def _approach_y(self, dock_y):
         """Docks are front-mounted and open toward +Y (the print area): the
@@ -1876,8 +1947,10 @@ class DragonsDen:
         """Drop-off: put the attached hotend into its dock. Every step
         waits for the motion queue (toolhead.wait_moves) before the next.
 
-          0. approach (dock_x, dock_y + clear_y_dist [, dock_z]), in front
-             of the dock, so the entry is a straight -Y move
+          gate: Y to safe_y (nothing moves in X or Z before it finishes)
+          0. X to dock_x at safe_y, then straight -Y to dock_y +
+             clear_y_dist (and dock_z on a floating gantry), in front of
+             the dock
           1. -Y to the entry point (dock_x, dock_y); then on to
              dock_y - dock_extra_y when that is set
           2. X slide by dock_x_travel into the dock slot
@@ -1885,6 +1958,7 @@ class DragonsDen:
           4. pull straight back +clear_y_dist
           5. extrude lock_engage_dist: reset the lock mechanism"""
         x, y, z = self._dock_xyz(tool)
+        self._safe_y_gate(travel_speed)
         self._approach(x, self._approach_y(y), z, travel_speed)
         self._step(y=y, speed=speed)
         if self.dock_extra_y:
@@ -1901,8 +1975,9 @@ class DragonsDen:
         """Pick-up: take a hotend out of its dock. Every step waits for
         the motion queue before the next.
 
-          1. staging point (dock_x + dock_x_travel, dock_y + clear_y_dist
-             [, dock_z]), in front of the dock
+          gate: Y to safe_y (nothing moves in X or Z before it finishes)
+          1. staging point: X to dock_x + dock_x_travel at safe_y, then
+             straight -Y to dock_y + clear_y_dist (and dock_z)
           2. -Y to the entry point dock_y
           3. on to dock_y - dock_extra_y when that is set
           4. retract lock_retract_dist: open the lock so the hotend seats
@@ -1910,6 +1985,7 @@ class DragonsDen:
           6. extrude lock_engage_dist: lock the hotend onto the toolhead
           7. pull straight back +clear_y_dist out of the dock"""
         x, y, z = self._dock_xyz(tool)
+        self._safe_y_gate(travel_speed)
         self._approach(x + self.dock_x_travel, self._approach_y(y), z,
                        travel_speed)
         self._step(y=y, speed=speed)
@@ -1975,7 +2051,8 @@ class DragonsDen:
         # nothing is queued: park at the bed center.
         resume = target >= 0 and self._is_printing()
         if resume:
-            self._step(x=start[0] + delta[0], y=start[1] + delta[1])
+            self._travel_xy(start[0] + delta[0], start[1] + delta[1],
+                            self.travel_speed)
         else:
             self._park_center()
         self._run("RESTORE_GCODE_STATE NAME=%s MOVE=0" % (TOOLCHANGE_STATE,))
@@ -2817,6 +2894,12 @@ class DragonsDen:
                 raise gcmd.error("Dragons Den: %s" % (e,))
         if not values:
             raise gcmd.error("Dragons Den: no settings given")
+        if 'safe_y' in values or 'front_dock_max_y' in values:
+            err = self._safe_y_problem(
+                values.get('safe_y', self.safe_y),
+                values.get('front_dock_max_y', self.front_dock_max_y))
+            if err:
+                raise gcmd.error("Dragons Den: " + err)
         probe = values.get('probe_type', self.probe_type)
         ball_od = values.get('ball_od', self.ball_od)
         if probe == 'sexball' and not (ball_od or 0.) > 0.:
@@ -2871,6 +2954,7 @@ SETTINGS = {
     'clear_y_dist': {'kind': 'float', 'above': 0.},
     'dock_extra_y': {'kind': 'float', 'min': 0.},
     'front_dock_max_y': {'kind': 'float', 'optional': True},
+    'safe_y': {'kind': 'float', 'optional': True},
     'probe_start_z': {'kind': 'float', 'above': 0.},
     # sensors (dock_sensor_pin_t<n> are handled through DOCK_PIN)
     'toolhead_sensor_pin': {'kind': 'pin', 'optional': True},
