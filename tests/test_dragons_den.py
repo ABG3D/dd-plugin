@@ -271,14 +271,18 @@ def test_dock_calibration_fixed_gantry(tmp_path):
     assert den.state.active_tool == 0
     assert reload_state(tmp_path).docks[0][:2] == pytest.approx([50., 10.])
 
-    # Slow verification dock: approach at +Y, enter -Y, pull out +Y
+    # Slow verification dock: approach at +Y, enter -Y, slide, unlock,
+    # pull out +Y, reset the lock, park at the bed center
     th.moves.clear()
+    th.events.clear()
     g.run("DD_RESPOND ACTION=verify_yes")
     targets = [m[0] for m in th.moves]
     assert [t[:2] for t in targets] == [
-        (50., 80.), (50., 10.), (45., 10.), (45., 10.), (45., 80.)]
-    assert targets[3][3] == pytest.approx(-3.)      # unlock retract
+        (50., 80.), (50., 10.), (45., 10.), (45., 10.), (45., 80.),
+        (45., 80.), (150., 150.)]
+    assert e_steps(th) == [-3., 2.]                # unlock, reset
     assert all(m[1] == den.verify_speed for m in th.moves[:3])
+    assert_blocking(th)
     assert den.state.active_tool == -1
 
     # Next tool, moved by hand after motors off
@@ -315,7 +319,10 @@ def test_dock_calibration_floating_gantry(tmp_path):
     assert targets[0][:3] == pytest.approx((300., 300., 30.))  # rise first
     assert targets[1][:3] == pytest.approx((60., 90., 30.))    # approach +Y
     assert targets[2][:3] == pytest.approx((60., 20., 30.))    # enter -Y
-    assert targets[-1][:3] == pytest.approx((55., 90., 30.))   # pull out +Y
+    assert targets[-3][:3] == pytest.approx((55., 90., 30.))   # pull out +Y
+    assert targets[-2][:3] == pytest.approx((55., 90., 30.))   # reset lock
+    assert targets[-1][:2] == pytest.approx((150., 150.))      # bed center
+    assert_blocking(th)
     g.run("DD_RESPOND ACTION=continue")
     assert den._wizard is None
 
@@ -393,6 +400,20 @@ def test_dock_cancel(tmp_path):
 # Tool change kinematics
 ######################################################################
 
+def assert_blocking(th):
+    """Every move of a sequence finishes (wait_moves) before the next"""
+    ev = th.events
+    for i, e in enumerate(ev):
+        if e[0] == 'move':
+            assert i + 1 < len(ev) and ev[i + 1] == ('wait',), (i, e)
+
+
+def e_steps(th, start=0.):
+    """Extruder moves (lock / unlock) as relative distances"""
+    es = [start] + [m[0][3] for m in th.moves]
+    return [round(b - a, 6) for a, b in zip(es, es[1:]) if b != a]
+
+
 def setup_tools(printer, den, floating=False):
     z = (lambda v: v) if floating else (lambda v: None)
     den.state.docks = {0: [50., 10., z(40.)], 1: [120., 10., z(42.)],
@@ -402,31 +423,40 @@ def setup_tools(printer, den, floating=False):
     printer.gcode.run("DD_SET_ACTIVE_TOOL TOOL=0")
     printer.toolhead.manual_move([100., 100., 20.], 100.)
     printer.toolhead.moves.clear()
+    printer.toolhead.events.clear()
 
 
 def test_tool_change_fixed_gantry(tmp_path):
+    """Exact drop-off and pick-up sequences, each move finished before the
+    next; not printing, so the toolhead parks at the bed center."""
     printer, den = make(tmp_path, tool_count=3)
     setup_tools(printer, den)
     g, th = printer.gcode, printer.toolhead
     g.run("T1")
     assert [m[0] for m in th.moves] == [
         (100., 100., 25., 0.),                      # z hop
-        (50., 80., 25., 0.),                        # T0 approach (+Y side)
-        (50., 10., 25., 0.),                        # enter moving -Y
-        (45., 10., 25., 0.),                        # slide into dock
-        (45., 10., 25., -3.),                       # unlock
-        (45., 80., 25., -3.),                       # pull back +Y
-        (115., 80., 25., -3.),                      # T1 approach (+Y side)
-        (115., 10., 25., -3.),                      # engage moving -Y
-        (115., 10., 25., 0.),                       # lock
-        (120., 10., 25., 0.),                       # slide out (+5)
-        (120., 80., 25., 0.),                       # pull back +Y
-        (101., 99.5, 25., 0.),                      # return + offset delta
+        # Drop-off T0
+        (50., 80., 25., 0.),                        # in front of the dock
+        (50., 10., 25., 0.),                        # 1. -Y to the entry point
+        (45., 10., 25., 0.),                        # 2. X slide into the slot
+        (45., 10., 25., -3.),                       # 3. retract: unlock
+        (45., 80., 25., -3.),                       # 4. +clear_y_dist
+        (45., 80., 25., -1.),                       # 5. extrude: reset lock
+        # Pick-up T1
+        (115., 80., 25., -1.),                      # 1. staging point
+        (115., 10., 25., -1.),                      # 2. -Y to dock_y
+        (115., 10., 25., -4.),                      # 4. retract: unlock
+        (120., 10., 25., -4.),                      # 5. X+ to the exit slot
+        (120., 10., 25., -2.),                      # 6. extrude: lock
+        (120., 80., 25., -2.),                      # 7. +clear_y_dist
+        (150., 150., 25., -2.),                     # 8. park at bed center
     ]
+    assert_blocking(th)
     assert g.scripts[-3] == ("RESTORE_GCODE_STATE"
                              " NAME=_dragons_den_toolchange MOVE=0")
+    # parked: the offset applies without moving
     assert g.scripts[-2] == ("SET_GCODE_OFFSET X_ADJUST=1.000000"
-                             " Y_ADJUST=-0.500000 Z_ADJUST=0.200000 MOVE=1"
+                             " Y_ADJUST=-0.500000 Z_ADJUST=0.200000 MOVE=0"
                              " MOVE_SPEED=15.000")
     assert g.scripts[-1].startswith(
         "SET_PRESSURE_ADVANCE EXTRUDER=extruder")
@@ -438,6 +468,32 @@ def test_tool_change_fixed_gantry(tmp_path):
         "SET_GCODE_OFFSET X_ADJUST=-1.300000 Y_ADJUST=0.900000"
         " Z_ADJUST=-0.300000")
     assert den.state.active_tool == 2
+
+
+def test_tool_change_while_printing_returns_to_the_print(tmp_path):
+    """Mid-print the next G-code continues from where the change started:
+    back there, shifted by the offset change (MOVE=1), not the bed
+    center."""
+    printer, den = make(tmp_path, tool_count=3)
+    setup_tools(printer, den)
+    printer.add_print_stats().state = 'printing'
+    g, th = printer.gcode, printer.toolhead
+    g.run("T1")
+    assert th.moves[-2][0][:2] == (120., 80.)      # pulled out of T1's dock
+    assert th.moves[-1][0][:3] == (101., 99.5, 25.)
+    assert_blocking(th)
+    assert g.scripts[-2].endswith("MOVE=1 MOVE_SPEED=15.000")
+
+
+def test_park_only_goes_to_bed_center(tmp_path):
+    printer, den = make(tmp_path, tool_count=3)
+    setup_tools(printer, den)
+    th = printer.toolhead
+    printer.gcode.run("DD_SELECT_TOOL TOOL=-1")
+    assert th.moves[-2][0] == (45., 80., 25., -1.)  # drop-off step 5
+    assert th.moves[-1][0] == (150., 150., 25., -1.)
+    assert_blocking(th)
+    assert den.state.active_tool == -1
 
 
 def test_tool_change_floating_gantry(tmp_path):
@@ -458,8 +514,11 @@ def test_tool_change_cold_extruder_uses_force_move(tmp_path):
     setup_tools(printer, den)
     printer.extruder.heater.can_extrude = False
     printer.gcode.run("T1")
-    assert printer.force_moves == [('extruder', -3.), ('extruder', 3.)]
+    # drop-off: unlock, reset; pick-up: unlock, lock
+    assert printer.force_moves == [('extruder', -3.), ('extruder', 2.),
+                                   ('extruder', -3.), ('extruder', 2.)]
     assert all(m[0][3] == 0. for m in printer.toolhead.moves)
+    assert_blocking(printer.toolhead)
 
 
 def test_park_and_pickup_from_empty(tmp_path):
@@ -479,11 +538,10 @@ def test_tool_change_errors(tmp_path):
     printer, den = make(tmp_path, tool_count=3)
     g = printer.gcode
     g.run("DD_SET_ACTIVE_TOOL TOOL=0")
-    with pytest.raises(CommandError, match="home"):
-        g.run("T1")
-    g.run("G28")
+    # an uncalibrated dock is refused before anything moves or homes
     with pytest.raises(CommandError, match="dock for T0"):
         g.run("T1")
+    assert not [s for s in g.scripts if s.startswith("G28")]
     with pytest.raises(CommandError):
         g.run("DD_SELECT_TOOL TOOL=3")
     printer.toolhead.moves.clear()
@@ -1091,8 +1149,7 @@ def test_all_tools_use_the_shared_extruder(tmp_path):
     assert "extruder1" not in scripts
     assert "ACTIVATE_EXTRUDER" not in scripts
     # Every lock move is an E move of the one toolhead extruder
-    es = [m[0][3] for m in printer.toolhead.moves]
-    assert set(es) <= {0., -3.}
+    assert set(e_steps(printer.toolhead)) <= {-3., 2.}
     pa = [s for s in g.scripts if s.startswith("SET_PRESSURE_ADVANCE")]
     assert len(pa) == 4
     assert all("EXTRUDER=extruder " in s for s in pa)
@@ -1109,7 +1166,9 @@ def test_shared_extruder_reactivated_and_configurable(tmp_path):
     printer.gcode.run("T1")
     assert printer.activations == ['toolhead_extruder']
     assert printer.force_moves == [('toolhead_extruder', -3.),
-                                   ('toolhead_extruder', 3.)]
+                                   ('toolhead_extruder', 2.),
+                                   ('toolhead_extruder', -3.),
+                                   ('toolhead_extruder', 2.)]
     assert den.get_status()['shared_extruder'] == 'toolhead_extruder'
 
 
@@ -1356,7 +1415,7 @@ def test_multi_hotend_motion_stays_on_shared_extruder(tmp_path):
     assert all("EXTRUDER=extruder " in s for s in g.scripts
                if s.startswith("SET_PRESSURE_ADVANCE"))
     # lock / unlock are E moves on the toolhead's (shared) extruder
-    assert {m[0][3] for m in printer.toolhead.moves} <= {0., -3.}
+    assert set(e_steps(printer.toolhead)) <= {-3., 2.}
 
 
 def test_multi_hotend_extrude_check_uses_active_hotend(tmp_path):
@@ -1384,13 +1443,13 @@ def test_multi_hotend_lock_moves_check_moving_hotend(tmp_path):
     printer, den = make_shared(tmp_path, setup=multi_hotend(),
                                tools=tool_sections())
     heaters = printer.heaters
-    # T0 (docking) hot, T1 (picked up) cold: unlock is an E move,
-    # lock falls back to FORCE_MOVE on the shared extruder
+    # T0 (docking) hot, T1 (picked up) cold: T0's unlock / reset are E
+    # moves, T1's unlock / lock fall back to FORCE_MOVE on the shared
+    # extruder
     heaters.lookup_heater('extruder1').can_extrude = False
     printer.gcode.run("T1")
-    assert printer.force_moves == [('extruder', 3.)]
-    es = [0.] + [m[0][3] for m in printer.toolhead.moves]
-    assert [b - a for a, b in zip(es, es[1:]) if b != a] == [-3.]
+    assert printer.force_moves == [('extruder', -3.), ('extruder', 2.)]
+    assert e_steps(printer.toolhead) == [-3., 2.]
 
 
 def test_multi_hotend_temp_commands(tmp_path):
@@ -2013,8 +2072,8 @@ def test_hash_color_line_is_a_comment_in_klipper(tmp_path):
 ######################################################################
 
 def test_tool_change_with_dock_extra_y(tmp_path):
-    """Entry point (bolts flush) -> on by dock_extra_y -Y to seat them ->
-    slide, unlock, pull back. Pickup goes straight to the seated Y."""
+    """Entry point (bolts flush) -> on by dock_extra_y -Y to seat them;
+    the pull-back is a straight +clear_y_dist from there."""
     printer, den = make(tmp_path, tool_count=3, dock_extra_y=2)
     setup_tools(printer, den)
     g, th = printer.gcode, printer.toolhead
@@ -2022,18 +2081,22 @@ def test_tool_change_with_dock_extra_y(tmp_path):
     assert [m[0] for m in th.moves] == [
         (100., 100., 25., 0.),                      # z hop
         (50., 80., 25., 0.),                        # T0 approach
-        (50., 10., 25., 0.),                        # entry point
-        (50., 8., 25., 0.),                         # seat: -dock_extra_y
-        (45., 8., 25., 0.),                         # slide into dock
-        (45., 8., 25., -3.),                        # unlock
-        (45., 80., 25., -3.),                       # pull back +Y
-        (115., 80., 25., -3.),                      # T1 approach
-        (115., 8., 25., -3.),                       # engage at seated Y
-        (115., 8., 25., 0.),                        # lock
-        (120., 8., 25., 0.),                        # slide out
-        (120., 80., 25., 0.),                       # pull back +Y
-        (101., 99.5, 25., 0.),                      # return + offset delta
+        (50., 10., 25., 0.),                        # 1. entry point
+        (50., 8., 25., 0.),                         # 1. seat: -dock_extra_y
+        (45., 8., 25., 0.),                         # 2. slide into the slot
+        (45., 8., 25., -3.),                        # 3. unlock
+        (45., 78., 25., -3.),                       # 4. +clear_y_dist
+        (45., 78., 25., -1.),                       # 5. reset lock
+        (115., 80., 25., -1.),                      # 1. T1 staging point
+        (115., 10., 25., -1.),                      # 2. entry point
+        (115., 8., 25., -1.),                       # 3. engagement depth
+        (115., 8., 25., -4.),                       # 4. unlock
+        (120., 8., 25., -4.),                       # 5. X+ exit
+        (120., 8., 25., -2.),                       # 6. lock
+        (120., 78., 25., -2.),                      # 7. +clear_y_dist
+        (150., 150., 25., -2.),                     # 8. bed center
     ]
+    assert_blocking(th)
 
 
 def test_slow_test_dock_with_dock_extra_y(tmp_path):
@@ -2047,7 +2110,9 @@ def test_slow_test_dock_with_dock_extra_y(tmp_path):
     assert [m[0][0] for m in seated] == [50., 45., 45.]   # seat, slide, unlock
     # seat and slide at verify_speed (the unlock is an extruder move)
     assert all(m[1] == pytest.approx(den.verify_speed) for m in seated[:2])
-    assert th.moves[-1][0][1] == 80.                       # pulled back
+    assert th.moves[-3][0][1] == 78.5                     # +clear_y_dist
+    assert th.moves[-1][0][:2] == (150., 150.)            # bed center
+    assert_blocking(th)
     assert den.state.active_tool == -1
 
 
@@ -2136,3 +2201,140 @@ def test_save_layout(tmp_path):
     assert den.get_status()['panel_layout'] == ''
     assert 'panel_layout' not in read_cfg(nest_path(tmp_path))[
         'dragons_den']
+
+
+
+######################################################################
+# Auto-homing with leveling, no_probe manual offsets
+######################################################################
+
+def unhomed_tools(tmp_path, setup=None, **options):
+    printer = FakePrinter(str(tmp_path / "printer.cfg"))
+    leveled = []
+    for name, cmd in (('z_tilt', 'Z_TILT_ADJUST'),
+                      ('quad_gantry_level', 'QUAD_GANTRY_LEVEL')):
+        if name in (setup or ()):
+            printer.add_object(name, object())
+            printer.gcode.register_command(
+                cmd, lambda gcmd, c=cmd: leveled.append(c))
+    opts = dict(BASE_OPTIONS, tool_count=3)
+    opts.update(options)
+    den = dragons_den.load_config(FakeConfig(printer, opts))
+    printer.send_event("klippy:connect")
+    printer.send_event("klippy:ready")
+    den.state.docks = {0: [50., 10., None], 1: [120., 10., None],
+                       2: [190., 10., None]}
+    den.state.offsets.update({1: [1., -0.5, 0.2]})
+    printer.gcode.run("DD_SET_ACTIVE_TOOL TOOL=0")
+    printer.gcode.scripts.clear()
+    return printer, den, leveled
+
+
+@pytest.mark.parametrize('present, option, expect', [
+    ((), 'auto', []),
+    (('z_tilt',), 'auto', ['Z_TILT_ADJUST']),
+    (('quad_gantry_level',), 'auto', ['QUAD_GANTRY_LEVEL']),
+    (('z_tilt',), 'none', []),
+    (('quad_gantry_level',), 'quad_gantry_level', ['QUAD_GANTRY_LEVEL']),
+])
+def test_unhomed_tool_change_homes_and_levels(tmp_path, present, option,
+                                              expect):
+    printer, den, leveled = unhomed_tools(
+        tmp_path, present, auto_home_leveling=option)
+    g, th = printer.gcode, printer.toolhead
+    assert th.homed == set()
+    g.run("T1")                                  # no "home first" error
+    assert leveled == expect
+    seq = [x for x in g.scripts if x.startswith(("G28", "Z_TILT",
+                                                 "QUAD_GANTRY"))]
+    assert seq == ["G28"] + expect + (["G28 Z"] if expect else [])
+    # homing (and leveling) come before any tool-change motion
+    assert g.scripts.index("G28") < g.scripts.index(
+        "SAVE_GCODE_STATE NAME=_dragons_den_toolchange")
+    assert den.state.active_tool == 1
+    assert den.get_status()['auto_home_leveling_active'] == (
+        expect[0].lower() if expect else 'none').replace(
+            'z_tilt_adjust', 'z_tilt')
+    # already homed: no homing on the next change
+    g.scripts.clear()
+    g.run("T0")
+    assert not [x for x in g.scripts if x.startswith("G28")]
+
+
+def test_unhomed_test_dock_homes(tmp_path):
+    printer, den, _ = unhomed_tools(tmp_path)
+    printer.gcode.run("DD_TEST_DOCK")
+    assert printer.gcode.scripts[:2] == ["DD_TEST_DOCK", "G28"]
+    assert den.state.active_tool == -1
+
+
+def test_leveling_option_needs_its_section(tmp_path):
+    with pytest.raises(ConfigError, match="needs a \\[z_tilt\\]"):
+        unhomed_tools(tmp_path, (), auto_home_leveling='z_tilt')
+    with pytest.raises(ConfigError):
+        make(tmp_path, auto_home_leveling='bed_tilt')
+
+
+def test_auto_home_leveling_saved(tmp_path):
+    printer, den = make(tmp_path)
+    printer.gcode.run("DD_SET_CONFIG AUTO_HOME_LEVELING=quad_gantry_level"
+                      " LOCK_ENGAGE_DIST=2.5")
+    cfg = read_cfg(nest_path(tmp_path))['dragons_den']
+    assert cfg['auto_home_leveling'] == 'quad_gantry_level'
+    assert cfg['lock_engage_dist'] == '2.5'
+    with pytest.raises(CommandError, match="one of auto, none"):
+        printer.gcode.run("DD_SET_CONFIG AUTO_HOME_LEVELING=bed")
+
+
+def test_lock_engage_dist_option(tmp_path):
+    printer, den = make(tmp_path, tool_count=3, lock_engage_dist=1.25,
+                        lock_retract_dist=4)
+    setup_tools(printer, den)
+    printer.gcode.run("T1")
+    assert e_steps(printer.toolhead) == [-4., 1.25, -4., 1.25]
+
+
+def test_offsets_explicit_for_every_tool(tmp_path):
+    """Every [dd_tool Tn] gets offset_x/y/z (0 until calibrated), so they
+    can be edited by hand; T0 is the 0, 0, 0 reference."""
+    printer, den = make(tmp_path, tool_count=3)
+    den._save()
+    cfg = read_cfg(nest_path(tmp_path))
+    for t in range(3):
+        sec = cfg['dd_tool T%d' % (t,)]
+        assert (sec['offset_x'], sec['offset_y'], sec['offset_z']) == (
+            '0', '0', '0')
+    st = den.get_status()['offsets']
+    assert st['T2'] == {'x': 0., 'y': 0., 'z': 0.}
+
+
+def test_no_probe_manual_offsets(tmp_path):
+    printer, den = make(tmp_path, tool_count=3, probe_type='no_probe')
+    g = printer.gcode
+    g.run("DD_SET_OFFSET TOOL=1 X=0.4 Y=-0.25 Z=0.1")
+    g.run("DD_SET_CONFIG TOOL_COUNT=3 PROBE_TYPE=no_probe")  # for the restart
+    g.run("DD_CALIBRATE_OFFSETS")
+    out = g.info[-1]
+    assert "no_probe" in out and "Manual offsets" in out
+    assert "T1 X=0.400 Y=-0.250 Z=0.100" in out
+    assert den._wizard is None and g.prompts() == []
+    # edited by hand in the file -> used after a restart
+    path = nest_path(tmp_path)
+    text = path.read_text().replace("offset_y: -0.25", "offset_y: -0.3")
+    path.write_text(text)
+    _, den2 = restart_from_file(tmp_path)
+    assert den2.state.offset(1) == pytest.approx([0.4, -0.3, 0.1])
+    assert den2.probe_type == 'no_probe'
+    # no "not calibrated" warning for a 0 offset in no_probe mode
+    setup_tools(printer, den)
+    den.state.offsets[2] = [0., 0., 0.]
+    g.run("T2")
+    assert not [m for m in g.info if "offset is 0, 0, 0" in m]
+
+
+def test_zero_offset_warning_with_a_probe(tmp_path):
+    printer, den = make(tmp_path, tool_count=3)
+    setup_tools(printer, den)
+    den.state.offsets[2] = [0., 0., 0.]
+    printer.gcode.run("T2")
+    assert any("T2 offset is 0, 0, 0" in m for m in printer.gcode.info)

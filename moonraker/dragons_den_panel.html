@@ -250,12 +250,20 @@
           <select name="kinematics_type"><option>fixed_gantry</option><option>floating_gantry</option></select></label>
         <label class="field">dock_x_travel <input name="dock_x_travel" type="number" step="any"></label>
         <label class="field">lock_retract_dist <input name="lock_retract_dist" type="number" step="any" min="0"></label>
+        <label class="field">lock_engage_dist <input name="lock_engage_dist" type="number" step="any" min="0"></label>
         <label class="field">clear_y_dist <input name="clear_y_dist" type="number" step="any" min="0.5"></label>
         <label class="field">dock_extra_y <input name="dock_extra_y" type="number" step="any" min="0" placeholder="0"></label>
         <label class="field">front_dock_max_y <input name="front_dock_max_y" type="number" step="any" placeholder="middle of Y" data-optional></label>
         <label class="field">probe_start_z <input name="probe_start_z" type="number" step="any" min="0.1"></label>
         <label class="field">probe_type
-          <select name="probe_type"><option>eddy</option><option>sexball</option><option>usb_camera</option></select></label>
+          <select name="probe_type"><option>eddy</option><option>sexball</option><option>usb_camera</option><option value="no_probe">no_probe (manual offsets)</option></select></label>
+        <label class="field">auto_home_leveling
+          <select name="auto_home_leveling">
+            <option value="auto">auto (z_tilt / quad_gantry_level if configured)</option>
+            <option value="none">none (G28 only)</option>
+            <option value="z_tilt">z_tilt (Z_TILT_ADJUST)</option>
+            <option value="quad_gantry_level">quad_gantry_level (QUAD_GANTRY_LEVEL)</option>
+          </select></label>
         <div class="field-group hint">sensors</div>
         <label class="field">toolhead_sensor_pin <input name="toolhead_sensor_pin" placeholder="e.g. ^PG11 (empty: none)" data-optional></label>
         <label class="field">Enable Dock Sensors <input type="checkbox" class="v-switch" name="dock_sensors_enabled" id="dock-sensors-toggle" checked></label>
@@ -477,11 +485,17 @@
       <div class="row">
         <span class="hint">Probe: <b id="probe-type">?</b></span>
         <select id="offset-tool" style="width:auto"></select>
-        <button class="v-btn bg-primary" id="cal-offsets"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Calibrate Offsets</button>
+        <button class="v-btn bg-primary" id="cal-offsets" data-probe-auto><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Calibrate Offsets</button>
         <button class="v-btn bg-info" id="paper-test">Paper Z-Test</button>
       </div>
-      <div class="hint">T0 is the reference (0,0,0); calibrate it first. Paper Z-Test measures Z only and keeps X/Y.</div>
+      <div class="hint" data-probe-auto>T0 is the reference (0,0,0); calibrate it first. Paper Z-Test measures Z only and keeps X/Y.</div>
       <!-- Only the section of the running probe_type is shown -->
+      <div data-probe-cal="no_probe" style="margin:8px 0">
+        <div class="hint">No probe (<code>probe_type: no_probe</code>): the offsets are the manual <code>offset_x / offset_y / offset_z</code>
+          of each <code>[dd_tool Tn]</code> in dragonsnest.cfg. T0 is the reference (0, 0, 0). Paper Z-Test can still measure Z.</div>
+        <table class="manual-offsets"><thead><tr><th>Tool</th><th>Offset X, Y, Z</th></tr></thead><tbody id="manual-offsets"></tbody></table>
+        <div class="row"><button class="v-btn bg-primary" id="edit-offsets">Edit offsets</button></div>
+      </div>
       <div data-probe-cal="sexball" class="hint" style="margin:8px 0">
         Sexball: jog each nozzle over the calibration ball (OD <b id="cal-ball-od">?</b> mm), then lower it onto the ball
         with TESTZ. The printer homes to measure X/Y.
@@ -875,6 +889,17 @@
 
     // Calibration controls of the running probe_type only
     document.querySelectorAll('[data-probe-cal]').forEach(e => e.classList.toggle('hidden', e.dataset.probeCal !== dd.probe_type));
+    // no_probe: no automated calibration, the manual offsets instead
+    const manual = dd.probe_type === 'no_probe';
+    document.querySelectorAll('[data-probe-auto]').forEach(e => e.classList.toggle('hidden', manual));
+    if (manual) {
+      const mt = $('manual-offsets'); mt.innerHTML = '';
+      for (let i = 0; i < n; i++) {
+        const o = dd.offsets['T' + i] || { x: 0, y: 0, z: 0 };
+        mt.appendChild(el('tr', {}, [el('td', {}, [toolLabel(i)]),
+          el('td', { textContent: i === 0 ? '0, 0, 0 (reference)' : num3(o.x) + ', ' + num3(o.y) + ', ' + num3(o.z) })]));
+      }
+    }
     $('cal-ball-od').textContent = s.ball_od;
     $('cal-eddy-method').textContent = s.eddy_probe_method ? 'PROBE METHOD=' + s.eddy_probe_method : 'PROBE';
 
@@ -1026,6 +1051,7 @@
   $('set-active-btn').onclick = () => gcode('DD_SET_ACTIVE_TOOL TOOL=' + $('set-active').value);
   $('cal-offsets').onclick = () => gcode('DD_CALIBRATE_OFFSETS TOOL=' + $('offset-tool').value);
   $('paper-test').onclick = () => gcode('DD_PAPER_TEST TOOL=' + $('offset-tool').value);
+  $('edit-offsets').onclick = () => openDrawer(true, 'T' + Math.max(1, Number($('offset-tool').value) || 1));
   $('camera-save').onclick = () => gcode('DD_CAMERA_SAVE');
 
   // TESTZ buttons

@@ -23,31 +23,26 @@ The extruder stays on the toolhead; the hotend is what docks. For each dock the 
 
 **Docks are front-mounted.** The dock bar sits at the front of the printer (low Y), with the docks opening toward `+Y` (the print area). The toolhead enters a dock moving `-Y` and pulls out moving `+Y`. A dock beyond `front_dock_max_y` (default: the middle of the Y axis) is rejected ([details](documentation/README.md#front-dock-zone-front_dock_max_y)).
 
-A change from `T0` to `T1`:
+A change from `T0` to `T1` (every step finishes before the next starts):
 
-1. **Save state.** `SAVE_GCODE_STATE`, Z hop by `z_hop` (default 5 mm). If the two hotends have different heaters, `T1` starts heating to `T0`'s target while still docked.
-2. **Dock T0.**
-   1. Travel to the approach point `(dock_x, dock_y + clear_y_dist)`; on a floating gantry also move to `dock_z`.
-   2. Move `-Y` to the entry point, then on by `dock_extra_y` to `dock_y - dock_extra_y` to seat the bolts.
-   3. Slide X by `dock_x_travel` (default -5 mm) into the dock.
+1. **Prepare.** If the printer isn't homed: `G28`, then `Z_TILT_ADJUST` or `QUAD_GANTRY_LEVEL` if configured, and `G28 Z`. Then `SAVE_GCODE_STATE` and a Z hop of `z_hop` (default 5 mm). If the two hotends have different heaters, `T1` starts heating while still docked.
+2. **Drop off T0.**
+   1. Travel in front of the dock, `(dock_x, dock_y + clear_y_dist)`; on a floating gantry also to `dock_z`.
+   2. Move `-Y` to the entry point, then on by `dock_extra_y` if set.
+   3. Slide X by `dock_x_travel` (default -5 mm) into the dock slot.
    4. Retract the shared extruder `lock_retract_dist` (default 3 mm) to unlock the hotend.
-   5. Pull back `+Y` to the approach point.
-
-   With sensors, the toolhead must now read empty and T0's dock seated. T0's heater drops to its `standby_temp`.
+   5. Pull straight back `+clear_y_dist` (default 70 mm).
+   6. Extrude `lock_engage_dist` (default 2 mm) to reset the lock.
 3. **Pick up T1.**
-   1. Approach at `(dock_x + dock_x_travel, dock_y + clear_y_dist)`.
-   2. Move `-Y` in to `dock_y - dock_extra_y`.
-   3. Extrude `lock_retract_dist` to lock.
-   4. Slide X back, then pull back `+Y`.
+   1. Staging point `(dock_x + dock_x_travel, dock_y + clear_y_dist)`.
+   2. Move `-Y` to the entry point, then on by `dock_extra_y` if set.
+   3. Retract `lock_retract_dist` so the hotend seats.
+   4. Slide X back out of the slot (+5 mm).
+   5. Extrude `lock_engage_dist` to lock the hotend on.
+   6. Pull straight back `+clear_y_dist`.
+4. **Finish.** Apply T1's offsets, pressure advance and retraction. Outside a print, park at the bed center; during a print, return to where the change started. `RESTORE_GCODE_STATE`, then wait for T1's heater if it was heating.
 
-   With sensors, the toolhead must read a hotend and T1's dock empty.
-4. **Resume.**
-   1. Return to the start position, shifted by T1's offset.
-   2. `RESTORE_GCODE_STATE`, then `SET_GCODE_OFFSET X_ADJUST/Y_ADJUST/Z_ADJUST`, so Z babystepping is kept.
-   3. Apply T1's pressure advance and retraction to the shared extruder.
-   4. Wait for T1's heater if it was heating.
-
-If a hotend's heater is below `min_extrude_temp`, its lock move uses `FORCE_MOVE`. That needs `enable_force_move: True` under `[force_move]`.
+With sensors, each drop-off and pick-up is checked. Offsets come from the calibration wizards or, with `probe_type: no_probe`, from values you enter. See the [tool change sequence](documentation/README.md#tool-change-sequence) for the details.
 
 ## Installation
 

@@ -182,13 +182,17 @@ def test_test_dock_slow_front_plus_y(tmp_path):
     th.moves.clear()
     g.run("DD_TEST_DOCK")
     targets = [m[0] for m in th.moves]
-    assert targets[0][2] == pytest.approx(th.get_position()[2])    # z hop
+    z = targets[0][2]                               # z hop first
     assert [t[:2] for t in targets[1:]] == [
-        (120., 80.), (120., 10.), (115., 10.), (115., 10.), (115., 80.)]
-    assert targets[4][3] == pytest.approx(-3.)     # unlock retract
-    # XY moves at verify_speed; the extruder unlock runs at lock_speed
-    assert [m[1] for m in th.moves[1:]] == [den.verify_speed] * 3 + \
-        [den.lock_speed, den.verify_speed]
+        (120., 80.), (120., 10.), (115., 10.), (115., 10.), (115., 80.),
+        (115., 80.), (150., 150.)]
+    assert all(t[2] == z for t in targets)
+    es = [t[3] for t in targets]
+    assert [round(b - a, 6) for a, b in zip(es, es[1:]) if b != a] == [
+        -3., 2.]                                    # unlock, reset lock
+    # XY moves at verify_speed; the extruder moves run at lock_speed
+    assert [m[1] for m in th.moves[1:]] == [den.verify_speed] * 3 + [
+        den.lock_speed, den.verify_speed, den.lock_speed, den.verify_speed]
     assert den.state.active_tool == -1
     assert reload_state(tmp_path).active_tool == -1
     assert g.offset_cmds[-1] == {'X_ADJUST': '-1.000000',
@@ -622,3 +626,22 @@ def test_layout_format_matches_module():
     text = ",".join("%s:%s:%s" % o for o in re.findall(
         r"\['([a-z]+)', (\d), (\d+)\]", m.group(1)))
     assert dragons_den.LAYOUT_RE.match(text)
+
+
+def test_panel_no_probe_and_homing_settings():
+    """no_probe hides the automated offset controls and shows the manual
+    offsets; auto_home_leveling and lock_engage_dist are in Settings."""
+    html = open(os.path.join(ROOT, "moonraker",
+                             "dragons_den_panel.html")).read()
+    for needle in ['<option value="no_probe">', 'data-probe-cal="no_probe"',
+                   'id="manual-offsets"', 'id="edit-offsets"',
+                   "dd.probe_type === 'no_probe'", 'data-probe-auto',
+                   'name="auto_home_leveling"', 'value="quad_gantry_level"',
+                   'value="z_tilt"', 'name="lock_engage_dist"']:
+        assert needle in html, needle
+    # the Calibrate Offsets button is one of the hidden automated controls
+    i = html.index('id="cal-offsets"')
+    assert 'data-probe-auto' in html[i:html.index('>', i)]
+    choices = set(dragons_den.SETTINGS['auto_home_leveling']['choices'])
+    assert choices == {'auto', 'none', 'z_tilt', 'quad_gantry_level'}
+    assert 'no_probe' in dragons_den.SETTINGS['probe_type']['choices']

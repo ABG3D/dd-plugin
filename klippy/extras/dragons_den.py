@@ -39,8 +39,16 @@ except ImportError:  # imported outside klippy/extras (unit tests)
 
 KINEMATICS_TYPES = {'fixed_gantry': 'fixed_gantry',
                     'floating_gantry': 'floating_gantry'}
+# no_probe: no automated offset calibration; the offsets are the manual
+# offset_x/y/z values of each [dd_tool Tn] section
 PROBE_TYPES = {'eddy': 'eddy', 'sexball': 'sexball',
-               'usb_camera': 'usb_camera'}
+               'usb_camera': 'usb_camera', 'no_probe': 'no_probe'}
+# Leveling after the automatic G28 of an unhomed tool change: auto picks
+# [z_tilt] or [quad_gantry_level], whichever printer.cfg has
+LEVELING = {'auto': 'auto', 'none': 'none', 'z_tilt': 'z_tilt',
+            'quad_gantry_level': 'quad_gantry_level'}
+LEVELING_GCODE = {'z_tilt': 'Z_TILT_ADJUST',
+                  'quad_gantry_level': 'QUAD_GANTRY_LEVEL'}
 MAX_TOOLS = 32
 JOG_STEPS = (0.01, 0.05, 0.1, 1.0, 10.0)
 AXES = "xyz"
@@ -351,7 +359,10 @@ class NestStore:
         if lines is None:
             lines = list(DEFAULT_HEADER)
         user, _ = self._split(lines)
-        for tool in sorted(set(state.docks) | set(state.offsets)):
+        tools = set(state.docks) | set(state.offsets)
+        if tools:
+            tools.add(0)        # T0 shows its 0, 0, 0 reference offset
+        for tool in sorted(tools):
             name = self.tool_section_in(user, tool)
             new = ("[%s]" % (name,)).lower() not in set(
                 l.strip().lower() for l in user)
@@ -415,6 +426,13 @@ class DragonsDen:
         self.dock_x_travel = config.getfloat('dock_x_travel', -5.0)
         self.lock_retract_dist = config.getfloat('lock_retract_dist', 3.0,
                                                  minval=0.)
+        # Extruder move that locks the hotend after a pickup, and resets
+        # the lock mechanism after a drop-off
+        self.lock_engage_dist = config.getfloat('lock_engage_dist', 2.0,
+                                                minval=0.)
+        # Tool changes on an unhomed printer: G28, then this leveling
+        self.auto_home_leveling = config.getchoice(
+            'auto_home_leveling', LEVELING, 'auto')
         self.clear_y_dist = config.getfloat('clear_y_dist', 70.0, above=0.)
         # Calibration stores the entry point (bolt heads flush with the dock
         # entry holes); docking pushes this much further -Y to seat them
@@ -505,6 +523,10 @@ class DragonsDen:
             raise config.error(str(e))
         if self.state.active_tool >= self.tool_count:
             self.state.active_tool = -1
+        # Every hotend has explicit offset_x/y/z (0 until calibrated or set
+        # by hand), so they show up in dragonsnest.cfg for manual editing
+        for tool in range(1, self.tool_count):
+            self.state.offsets.setdefault(tool, [0., 0., 0.])
         # Wizard state
         self._wizard = None
         self._prompt_state = None   # mirror of the open prompt for the panel
@@ -673,6 +695,13 @@ class DragonsDen:
                 self.gcode.register_command(
                     name, self._make_temp_cmd(name, name == 'M109'))
         self._install_extrude_gate(extruder)
+        if self.auto_home_leveling in LEVELING_GCODE and \
+                self.printer.lookup_object(self.auto_home_leveling,
+                                           None) is None:
+            raise self.printer.config_error(
+                "dragons_den: auto_home_leveling: %s needs a [%s] section"
+                " in printer.cfg (or use auto / none)"
+                % (self.auto_home_leveling, self.auto_home_leveling))
         self.tool_macros = {}
         if self.mainsail_tool_colors and self.register_t:
             for tool in range(self.tool_count):
@@ -1074,6 +1103,7 @@ class DragonsDen:
             'sensor_list': self._sensor_list(eventtime),
             'panel_layout': self.panel_layout,
             'dock_extra_y': self.dock_extra_y,
+            'auto_home_leveling_active': self._leveling() or 'none',
             'kinematics_type': self.kinematics_type,
             'probe_type': self.probe_type,
             'docks': docks,
@@ -1136,6 +1166,57 @@ class DragonsDen:
         if missing:
             raise self._error("home %s first (G28)"
                               % (''.join(missing).upper(),))
+
+    def _leveling(self):
+        """'z_tilt' / 'quad_gantry_level' / None for auto_home_leveling"""
+        mode = self.auto_home_leveling
+        if mode == 'auto':
+            for name in ('z_tilt', 'quad_gantry_level'):
+                if self.printer.lookup_object(name, None) is not None:
+                    return name
+            return None
+        return None if mode == 'none' else mode
+
+    def _ensure_homed(self, axes=AXES):
+        """Home instead of refusing: G28, then Z_TILT_ADJUST or
+        QUAD_GANTRY_LEVEL (auto_home_leveling) and G28 Z again, because
+        leveling moves Z. Each step finishes before the next starts."""
+        homed = self._homed_axes()
+        if all(a in homed for a in axes):
+            return
+        level = self._leveling()
+        self._respond("not homed: G28%s" % (
+            ", %s, G28 Z" % (LEVELING_GCODE[level],) if level else ""))
+        self._run("G28")
+        self.toolhead.wait_moves()
+        if level:
+            self._run(LEVELING_GCODE[level])
+            self.toolhead.wait_moves()
+            self._run("G28 Z")
+            self.toolhead.wait_moves()
+        missing = [a for a in axes if a not in self._homed_axes()]
+        if missing:
+            raise self._error("homing did not home %s"
+                              % (''.join(missing).upper(),))
+
+    def _bed_center(self):
+        status = self._toolhead_status()
+        mins, maxs = status['axis_minimum'], status['axis_maximum']
+        return (mins[0] + maxs[0]) / 2., (mins[1] + maxs[1]) / 2.
+
+    def _step(self, x=None, y=None, z=None, speed=None):
+        """One move of a dock / pickup sequence, finished before the next"""
+        self._move(x=x, y=y, z=z, speed=speed)
+        self.toolhead.wait_moves()
+
+    def _lock_step(self, dist, tool):
+        """Extruder lock (+) / unlock (-) move, finished before the next"""
+        self._extruder_lock(dist, tool)
+        self.toolhead.wait_moves()
+
+    def _park_center(self, speed=None):
+        x, y = self._bed_center()
+        self._step(x=x, y=y, speed=speed or self.travel_speed)
 
     def _require_dock(self, tool):
         if tool not in self.state.docks:
@@ -1251,7 +1332,7 @@ class DragonsDen:
 
     def _lift(self, dist):
         pos = self.toolhead.get_position()
-        self._move(z=min(pos[2] + dist, self._max_z()), speed=self.z_speed)
+        self._step(z=min(pos[2] + dist, self._max_z()), speed=self.z_speed)
 
     def _safe_travel(self, x, y, z):
         """Travel to x, y, z: rise first, move XY, then descend."""
@@ -1780,10 +1861,10 @@ class DragonsDen:
         """Travel to the approach point in front of a dock. On a floating
         gantry rise to dock Z before the XY travel if it is higher."""
         if z is not None and z > self.toolhead.get_position()[2]:
-            self._move(z=z, speed=self.z_speed)
-        self._move(x=x, y=y, speed=travel_speed)
+            self._step(z=z, speed=self.z_speed)
+        self._step(x=x, y=y, speed=travel_speed)
         if z is not None and z != self.toolhead.get_position()[2]:
-            self._move(z=z, speed=self.z_speed)
+            self._step(z=z, speed=self.z_speed)
 
     def _approach_y(self, dock_y):
         """Docks are front-mounted and open toward +Y (the print area): the
@@ -1792,36 +1873,55 @@ class DragonsDen:
         return dock_y + self.clear_y_dist
 
     def _dock_tool(self, tool, speed, travel_speed, return_z=None):
-        """Put the attached tool into its dock.
+        """Drop-off: put the attached hotend into its dock. Every step
+        waits for the motion queue (toolhead.wait_moves) before the next.
 
-        approach (x, y + clear) -> entry (x, y) moving -Y -> on by
-        dock_extra_y to seat the bolts (y - dock_extra_y) -> slide X by
-        dock_x_travel -> extruder retract unlocks -> pull back +Y to the
-        approach point."""
+          0. approach (dock_x, dock_y + clear_y_dist [, dock_z]), in front
+             of the dock, so the entry is a straight -Y move
+          1. -Y to the entry point (dock_x, dock_y); then on to
+             dock_y - dock_extra_y when that is set
+          2. X slide by dock_x_travel into the dock slot
+          3. retract lock_retract_dist: unlock the hotend
+          4. pull straight back +clear_y_dist
+          5. extrude lock_engage_dist: reset the lock mechanism"""
         x, y, z = self._dock_xyz(tool)
-        ay = self._approach_y(y)
-        self._approach(x, ay, z, travel_speed)
-        self._move(y=y, speed=speed)
+        self._approach(x, self._approach_y(y), z, travel_speed)
+        self._step(y=y, speed=speed)
         if self.dock_extra_y:
-            self._move(y=self._seat_y(y), speed=speed)
-        self._move(x=x + self.dock_x_travel, speed=speed)
-        self._extruder_lock(-self.lock_retract_dist, tool)
-        self._move(y=ay, speed=speed)
+            self._step(y=self._seat_y(y), speed=speed)
+        self._step(x=x + self.dock_x_travel, speed=speed)
+        self._lock_step(-self.lock_retract_dist, tool)
+        self._step(y=self.toolhead.get_position()[1] + self.clear_y_dist,
+                   speed=speed)
+        self._lock_step(self.lock_engage_dist, tool)
         if z is not None and return_z is not None:
-            self._move(z=return_z, speed=self.z_speed)
+            self._step(z=return_z, speed=self.z_speed)
 
     def _pickup_tool(self, tool, speed, travel_speed, return_z=None):
-        """Take a tool out of its dock (reverse of _dock_tool): the hotend
-        sits seated, dock_extra_y past the entry point."""
+        """Pick-up: take a hotend out of its dock. Every step waits for
+        the motion queue before the next.
+
+          1. staging point (dock_x + dock_x_travel, dock_y + clear_y_dist
+             [, dock_z]), in front of the dock
+          2. -Y to the entry point dock_y
+          3. on to dock_y - dock_extra_y when that is set
+          4. retract lock_retract_dist: open the lock so the hotend seats
+          5. X slide back by -dock_x_travel (+5 mm by default) to the exit
+          6. extrude lock_engage_dist: lock the hotend onto the toolhead
+          7. pull straight back +clear_y_dist out of the dock"""
         x, y, z = self._dock_xyz(tool)
-        ay = self._approach_y(y)
-        self._approach(x + self.dock_x_travel, ay, z, travel_speed)
-        self._move(y=self._seat_y(y), speed=speed)
-        self._extruder_lock(self.lock_retract_dist, tool)
-        self._move(x=x, speed=speed)
-        self._move(y=ay, speed=speed)
+        self._approach(x + self.dock_x_travel, self._approach_y(y), z,
+                       travel_speed)
+        self._step(y=y, speed=speed)
+        if self.dock_extra_y:
+            self._step(y=self._seat_y(y), speed=speed)
+        self._lock_step(-self.lock_retract_dist, tool)
+        self._step(x=x, speed=speed)
+        self._lock_step(self.lock_engage_dist, tool)
+        self._step(y=self.toolhead.get_position()[1] + self.clear_y_dist,
+                   speed=speed)
         if z is not None and return_z is not None:
-            self._move(z=return_z, speed=self.z_speed)
+            self._step(z=return_z, speed=self.z_speed)
 
     def change_tool(self, target):
         self._check_tool(target, allow_none=True)
@@ -1831,14 +1931,17 @@ class DragonsDen:
             self._respond("T%d already active" % (target,) if target >= 0
                           else "no tool attached")
             return
-        self._require_homed(AXES)
         if current >= 0:
             self._require_dock(current)
         if target >= 0:
             self._require_dock(target)
-            if target != 0 and target not in self.state.offsets:
-                self._respond("warning: T%d has no calibrated offset"
-                              % (target,))
+            if target != 0 and self.probe_type != 'no_probe' and \
+                    not any(self.state.offset(target)):
+                self._respond("warning: T%d offset is 0, 0, 0: calibrate it"
+                              " (DD_CALIBRATE_OFFSETS) or set it in"
+                              " dragonsnest.cfg" % (target,))
+        # Unhomed: G28 (+ leveling) instead of an error
+        self._ensure_homed()
         th = self.toolhead
         self._ensure_shared_extruder()
         self._run("SAVE_GCODE_STATE NAME=%s" % (TOOLCHANGE_STATE,))
@@ -1846,7 +1949,7 @@ class DragonsDen:
         th.wait_moves()
         start = th.get_position()
         safe_z = min(start[2] + self.z_hop, self._max_z())
-        self._move(z=safe_z, speed=self.z_speed)
+        self._step(z=safe_z, speed=self.z_speed)
         self._changing = True
         try:
             if current >= 0:
@@ -1867,13 +1970,20 @@ class DragonsDen:
         old = self.state.offset(current)
         new = self.state.offset(target)
         delta = [n - o for n, o in zip(new, old)]
-        if target >= 0:
-            self._move(x=start[0] + delta[0], y=start[1] + delta[1])
+        # During a print the next G-code continues from where the change
+        # started: go back there (shifted by the offset change). Otherwise
+        # nothing is queued: park at the bed center.
+        resume = target >= 0 and self._is_printing()
+        if resume:
+            self._step(x=start[0] + delta[0], y=start[1] + delta[1])
+        else:
+            self._park_center()
         self._run("RESTORE_GCODE_STATE NAME=%s MOVE=0" % (TOOLCHANGE_STATE,))
         self._run("SET_GCODE_OFFSET X_ADJUST=%.6f Y_ADJUST=%.6f Z_ADJUST=%.6f"
                   " MOVE=%d MOVE_SPEED=%.3f"
-                  % (delta[0], delta[1], delta[2], 1 if target >= 0 else 0,
+                  % (delta[0], delta[1], delta[2], 1 if resume else 0,
                      self.z_speed))
+        th.wait_moves()
         if target >= 0:
             self._apply_tool_tuning(target)
             if wait_temp is not None:
@@ -2274,7 +2384,7 @@ class DragonsDen:
                 " Z=%.3f" % pos[2] if self.floating else ""))
             w['step'] = 'verify'
         elif step == 'verify' and action == 'verify_yes':
-            self._require_homed("xyz" if self.floating else "xy")
+            self._ensure_homed("xyz" if self.floating else "xy")
             self._changing = True
             try:
                 self._dock_tool(tool, self.verify_speed, self.verify_speed)
@@ -2283,6 +2393,7 @@ class DragonsDen:
                 self._changing = False
             self.state.active_tool = -1
             self._save()
+            self._park_center(self.verify_speed)
             w['verified'] = True
             w['step'] = 'swap'
         elif step == 'verify' and action == 'verify_no':
@@ -2320,6 +2431,20 @@ class DragonsDen:
         return [tool]
 
     def cmd_DD_CALIBRATE_OFFSETS(self, gcmd):
+        if self.probe_type == 'no_probe':
+            lines = ["probe_type is no_probe: no automated offset"
+                     " calibration. Manual offsets from %s are active:"
+                     % (self.nest.path,)]
+            for tool in range(self.tool_count):
+                lines.append("  T%d %s%s" % (
+                    tool, _xyz(self.state.offset(tool)),
+                    " (reference)" if tool == 0 else ""))
+            lines.append("Edit offset_x / offset_y / offset_z in each"
+                         " [dd_tool Tn] (then RESTART), use DD_SET_OFFSET"
+                         " TOOL=n X= Y= Z=, Settings -> Tn in the panel, or"
+                         " DD_PAPER_TEST for Z.")
+            gcmd.respond_info("\n".join(lines))
+            return
         if self.probe_type == 'eddy' and \
                 self.printer.lookup_object('probe', None) is None:
             raise gcmd.error("Dragons Den: probe_type eddy needs a configured"
@@ -2591,8 +2716,8 @@ class DragonsDen:
         tool = self.state.active_tool
         if tool < 0:
             raise gcmd.error("Dragons Den: no tool is attached")
-        self._require_homed("xyz" if self.floating else "xy")
         self._require_dock(tool)
+        self._ensure_homed("xyz" if self.floating else "xy")
         return_z = None
         if 'z' in self._homed_axes():
             self._lift(self.z_hop)
@@ -2607,6 +2732,7 @@ class DragonsDen:
             self._changing = False
         self.state.active_tool = -1
         self._save()
+        self._park_center(self.verify_speed)
         off = self.state.offset(tool)
         self._run("SET_GCODE_OFFSET X_ADJUST=%.6f Y_ADJUST=%.6f"
                   " Z_ADJUST=%.6f MOVE=0" % tuple(-o for o in off))
@@ -2740,6 +2866,8 @@ SETTINGS = {
     'probe_type': {'kind': 'choice', 'choices': tuple(PROBE_TYPES)},
     'dock_x_travel': {'kind': 'float'},
     'lock_retract_dist': {'kind': 'float', 'min': 0.},
+    'lock_engage_dist': {'kind': 'float', 'min': 0.},
+    'auto_home_leveling': {'kind': 'choice', 'choices': tuple(LEVELING)},
     'clear_y_dist': {'kind': 'float', 'above': 0.},
     'dock_extra_y': {'kind': 'float', 'min': 0.},
     'front_dock_max_y': {'kind': 'float', 'optional': True},

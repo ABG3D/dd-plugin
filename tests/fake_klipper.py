@@ -295,6 +295,7 @@ class FakeToolhead:
         self.e = 0.
         self.homed = set()
         self.moves = []
+        self.events = []     # ('move', target) and ('wait',), in order
         for s, p in zip(self.kin.steppers, self.phys):
             s.cmd_pos = p
 
@@ -306,7 +307,7 @@ class FakeToolhead:
         return self.kin
 
     def wait_moves(self):
-        pass
+        self.events.append(('wait',))
 
     def get_status(self, eventtime):
         return {'homed_axes': "".join(a for a in "xyz" if a in self.homed),
@@ -337,6 +338,7 @@ class FakeToolhead:
             self.phys[i] += d
         self.e = target[3]
         self.moves.append((tuple(target), speed))
+        self.events.append(('move', tuple(target)))
 
     def set_position(self, newpos, homing_axes=()):
         if self.new_api:

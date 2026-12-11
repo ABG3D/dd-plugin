@@ -187,6 +187,10 @@ def scenarios(tmp):
     p, den = build_printer(os.path.join(tmp, "c"), dock_sensors=False)
     seat(p, True, {})
     out['nodocks'] = status(p, den)
+    # No calibration probe: manual offsets from dragonsnest.cfg
+    p, den = build_printer(os.path.join(tmp, "d"), probe_type='no_probe')
+    seat(p, True, {0: True, 1: False, 2: True})
+    out['noprobe'] = status(p, den)
     return out
 
 
@@ -261,6 +265,8 @@ SHOTS = [
     ("card-hotends.png", "main", "card-hotends", "dark", {}),
     ("card-docks.png", "main", "card-docks", "dark", {}),
     ("card-offsets.png", "main", "card-offsets", "dark", {}),
+    ("card-offsets-no-probe.png", "noprobe", "card-offsets", "dark",
+     {'_width': 520}),
     ("card-wizard.png", "wizard", "card-prompt", "dark", {}),
     ("card-paper-test.png", "wizard", "card-probe", "dark", {}),
     ("card-detached.png", "detached", "card-indicator", "dark", {'_width': 520}),
