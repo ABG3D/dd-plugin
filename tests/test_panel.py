@@ -189,7 +189,7 @@ def test_test_dock_slow_front_plus_y(tmp_path):
     assert all(t[2] == z for t in targets)
     es = [t[3] for t in targets]
     assert [round(b - a, 6) for a, b in zip(es, es[1:]) if b != a] == [
-        -3., 2.]                                    # unlock, reset lock
+        -3., .5]                                    # unlock, lock
     # XY moves at verify_speed; the extruder moves run at lock_speed
     assert [m[1] for m in th.moves[1:]] == [den.verify_speed] * 4 + [
         den.lock_speed, den.verify_speed, den.lock_speed, den.verify_speed]

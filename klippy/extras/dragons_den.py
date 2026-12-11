@@ -428,7 +428,7 @@ class DragonsDen:
                                                  minval=0.)
         # Extruder move that locks the hotend after a pickup, and resets
         # the lock mechanism after a drop-off
-        self.lock_engage_dist = config.getfloat('lock_engage_dist', 2.0,
+        self.lock_engage_dist = config.getfloat('lock_engage_dist', 0.5,
                                                 minval=0.)
         # Tool changes on an unhomed printer: G28, then this leveling
         self.auto_home_leveling = config.getchoice(
@@ -1926,76 +1926,68 @@ class DragonsDen:
         x, y, z = self.state.docks[tool]
         return x, y, (z if self.floating else None)
 
-    def _approach(self, x, y, z, travel_speed):
-        """From safe_y (the gate) to the approach point in front of a dock:
-        X at safe_y, then straight -Y. On a floating gantry Z goes to
-        dock_z before the Y move (rising before the X travel if higher)."""
+    def _align(self, x, z, travel_speed):
+        """At safe_y: X to the dock's X; on a floating gantry Z to dock_z
+        (rising before the X travel when dock_z is higher)."""
         if z is not None and z > self.toolhead.get_position()[2]:
             self._step(z=z, speed=self.z_speed)
         self._step(x=x, speed=travel_speed)
         if z is not None and z != self.toolhead.get_position()[2]:
             self._step(z=z, speed=self.z_speed)
-        self._step(y=y, speed=travel_speed)
 
     def _approach_y(self, dock_y):
-        """Docks are front-mounted and open toward +Y (the print area): the
-        clearance point is behind the entry, at dock_y + clear_y_dist. The
-        toolhead enters the dock moving -Y and pulls out moving +Y."""
+        """The calibration wizard's pull-back before it homes: clear_y_dist
+        +Y out of the dock (the dock position isn't known yet, so safe_y
+        can't be used there)."""
         return dock_y + self.clear_y_dist
 
     def _dock_tool(self, tool, speed, travel_speed, return_z=None):
-        """Drop-off: put the attached hotend into its dock. Every step
-        waits for the motion queue (toolhead.wait_moves) before the next.
+        """Drop-off (docking) of the attached hotend. Every step waits for
+        the motion queue (toolhead.wait_moves) before the next starts.
 
-          gate: Y to safe_y (nothing moves in X or Z before it finishes)
-          0. X to dock_x at safe_y, then straight -Y to dock_y +
-             clear_y_dist (and dock_z on a floating gantry), in front of
-             the dock
-          1. -Y to the entry point (dock_x, dock_y); then on to
-             dock_y - dock_extra_y when that is set
-          2. X slide by dock_x_travel into the dock slot
-          3. retract lock_retract_dist: unlock the hotend
-          4. pull straight back +clear_y_dist
-          5. extrude lock_engage_dist: reset the lock mechanism"""
+          1. Y to safe_y
+          2. align X to dock_x (Z to dock_z on a floating gantry) at
+             safe_y, then -Y to the dock entry dock_y
+          3. dock_extra_y > 0: push on -Y to dock_y - dock_extra_y
+          4. X by dock_x_travel (-5 mm) into the dock lock
+          5. retract lock_retract_dist (3 mm): unlock
+          6. pull straight back +Y to safe_y
+          7. extrude lock_engage_dist (0.5 mm): lock the extruder
+        (8, park or the next pick-up, is the caller's.)"""
         x, y, z = self._dock_xyz(tool)
-        self._safe_y_gate(travel_speed)
-        self._approach(x, self._approach_y(y), z, travel_speed)
+        self._safe_y_gate(travel_speed)                         # 1
+        self._align(x, z, travel_speed)                         # 2
         self._step(y=y, speed=speed)
-        if self.dock_extra_y:
+        if self.dock_extra_y:                                   # 3
             self._step(y=self._seat_y(y), speed=speed)
-        self._step(x=x + self.dock_x_travel, speed=speed)
-        self._lock_step(-self.lock_retract_dist, tool)
-        self._step(y=self.toolhead.get_position()[1] + self.clear_y_dist,
-                   speed=speed)
-        self._lock_step(self.lock_engage_dist, tool)
+        self._step(x=x + self.dock_x_travel, speed=speed)       # 4
+        self._lock_step(-self.lock_retract_dist, tool)          # 5
+        self._step(y=self._safe_y(), speed=speed)               # 6
+        self._lock_step(self.lock_engage_dist, tool)            # 7
         if z is not None and return_z is not None:
             self._step(z=return_z, speed=self.z_speed)
 
     def _pickup_tool(self, tool, speed, travel_speed, return_z=None):
-        """Pick-up: take a hotend out of its dock. Every step waits for
-        the motion queue before the next.
+        """Pick-up (undocking) of a hotend. Every step waits for the motion
+        queue before the next starts.
 
-          gate: Y to safe_y (nothing moves in X or Z before it finishes)
-          1. staging point: X to dock_x + dock_x_travel at safe_y, then
-             straight -Y to dock_y + clear_y_dist (and dock_z)
-          2. -Y to the entry point dock_y
-          3. on to dock_y - dock_extra_y when that is set
-          4. retract lock_retract_dist: open the lock so the hotend seats
-          5. X slide back by -dock_x_travel (+5 mm by default) to the exit
-          6. extrude lock_engage_dist: lock the hotend onto the toolhead
-          7. pull straight back +clear_y_dist out of the dock"""
+          1. Y to safe_y
+          2. align X to dock_x + dock_x_travel (the locked slot) and Z to
+             dock_z at safe_y, then -Y into the full dock position
+             dock_y - dock_extra_y
+          3. retract lock_retract_dist (3 mm): unlock, the hotend engages
+          4. X back by -dock_x_travel (+5 mm) to dock_x
+          5. pull straight back +Y to safe_y
+          6. extrude lock_engage_dist (0.5 mm): lock the hotend on
+        (7, offsets and park, is the caller's.)"""
         x, y, z = self._dock_xyz(tool)
-        self._safe_y_gate(travel_speed)
-        self._approach(x + self.dock_x_travel, self._approach_y(y), z,
-                       travel_speed)
-        self._step(y=y, speed=speed)
-        if self.dock_extra_y:
-            self._step(y=self._seat_y(y), speed=speed)
-        self._lock_step(-self.lock_retract_dist, tool)
-        self._step(x=x, speed=speed)
-        self._lock_step(self.lock_engage_dist, tool)
-        self._step(y=self.toolhead.get_position()[1] + self.clear_y_dist,
-                   speed=speed)
+        self._safe_y_gate(travel_speed)                         # 1
+        self._align(x + self.dock_x_travel, z, travel_speed)    # 2
+        self._step(y=self._seat_y(y), speed=speed)
+        self._lock_step(-self.lock_retract_dist, tool)          # 3
+        self._step(x=x, speed=speed)                            # 4
+        self._step(y=self._safe_y(), speed=speed)               # 5
+        self._lock_step(self.lock_engage_dist, tool)            # 6
         if z is not None and return_z is not None:
             self._step(z=return_z, speed=self.z_speed)
 
@@ -2396,15 +2388,14 @@ class DragonsDen:
         items = [
             ('text', "Dock T%d saved: %s" % (tool, pos)),
             ('text', "Run slow verification dock?"),
-            ('text', "Yes moves to the entry point at %s mm/s, pushes on"
-                     " %smm -Y to seat the bolts, slides X %smm, retracts %smm"
-                     " to unlock and pulls back +Y %smm, leaving T%d in its"
-                     " dock." % (
-                         _num(self.verify_speed), _num(self.dock_extra_y),
-                         _num(self.dock_x_travel),
-                         _num(self.lock_retract_dist),
-                         _num(self.clear_y_dist + self.dock_extra_y),
-                         tool)),
+            ('text', "Yes moves to safe_y, then at %s mm/s to the entry"
+                     " point, pushes on %smm -Y to seat the bolts, slides X"
+                     " %smm, retracts %smm to unlock, pulls back to safe_y"
+                     " (Y=%s) and extrudes %smm, leaving T%d in its dock."
+                     % (_num(self.verify_speed), _num(self.dock_extra_y),
+                        _num(self.dock_x_travel),
+                        _num(self.lock_retract_dist), _num(self._safe_y()),
+                        _num(self.lock_engage_dist), tool)),
             ('group', [("Yes", self._action('verify_yes'), "primary"),
                        ("No", self._action('verify_no'), "secondary")]),
         ]

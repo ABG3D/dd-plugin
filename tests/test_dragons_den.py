@@ -271,16 +271,16 @@ def test_dock_calibration_fixed_gantry(tmp_path):
     assert den.state.active_tool == 0
     assert reload_state(tmp_path).docks[0][:2] == pytest.approx([50., 10.])
 
-    # Slow verification dock: approach at +Y, enter -Y, slide, unlock,
-    # pull out +Y, reset the lock, park at the bed center
+    # Slow verification dock: Y to safe_y, X, enter -Y, slide, unlock,
+    # back to safe_y, lock, park at the bed center
     th.moves.clear()
     th.events.clear()
     g.run("DD_RESPOND ACTION=verify_yes")
     targets = [m[0] for m in th.moves]
     assert [t[:2] for t in targets] == [
         (300., 80.), (50., 80.), (50., 10.), (45., 10.), (45., 10.),
-        (45., 80.), (45., 80.), (150., 150.)]      # Y gate first
-    assert e_steps(th) == [-3., 2.]                # unlock, reset
+        (45., 80.), (45., 80.), (150., 150.)]      # Y to safe_y first
+    assert e_steps(th) == [-3., .5]                # unlock, lock
     assert all(m[1] == den.verify_speed for m in th.moves[:4])
     assert_blocking(th)
     assert den.state.active_tool == -1
@@ -428,33 +428,36 @@ def setup_tools(printer, den, floating=False):
 
 
 def test_tool_change_fixed_gantry(tmp_path):
-    """Exact drop-off and pick-up sequences, each move finished before the
-    next; not printing, so the toolhead parks at the bed center."""
+    """The exact 7-step docking and 6-step undocking sequences, each move
+    finished (wait_moves) before the next; not printing, so the toolhead
+    parks at the bed center afterwards."""
     printer, den = make(tmp_path, tool_count=3)
     setup_tools(printer, den)
     g, th = printer.gcode, printer.toolhead
-    g.run("T1")
-    # safe_y is unset: the deepest dock Y 10 + clear_y_dist 70 = 80
+    # safe_y unset: the deepest dock Y 10 + clear_y_dist 70 = 80
     assert den.get_status()['safe_y_effective'] == 80.
-    assert [m[0] for m in th.moves] == [
-        (100., 100., 25., 0.),                      # z hop
-        # Drop-off T0
-        (100., 80., 25., 0.),                       # gate: Y to safe_y
-        (50., 80., 25., 0.),                        # X at safe_y, in front
-        (50., 10., 25., 0.),                        # 1. -Y to the entry point
-        (45., 10., 25., 0.),                        # 2. X slide into the slot
-        (45., 10., 25., -3.),                       # 3. retract: unlock
-        (45., 80., 25., -3.),                       # 4. +clear_y_dist
-        (45., 80., 25., -1.),                       # 5. extrude: reset lock
-        # Pick-up T1
-        (45., 80., 25., -1.),                       # gate: Y to safe_y
-        (115., 80., 25., -1.),                      # 1. staging point
-        (115., 10., 25., -1.),                      # 2. -Y to dock_y
-        (115., 10., 25., -4.),                      # 4. retract: unlock
-        (120., 10., 25., -4.),                      # 5. X+ to the exit slot
-        (120., 10., 25., -2.),                      # 6. extrude: lock
-        (120., 80., 25., -2.),                      # 7. +clear_y_dist
-        (150., 150., 25., -2.),                     # 8. park at bed center
+    assert (den.lock_retract_dist, den.lock_engage_dist) == (3., .5)
+    g.run("T1")
+    D, T, L = den.dock_speed, den.travel_speed, den.lock_speed
+    assert th.moves == [
+        ((100., 100., 25., 0.), den.z_speed),       # z hop
+        # Docking T0
+        ((100., 80., 25., 0.), T),                  # 1. Y to safe_y
+        ((50., 80., 25., 0.), T),                   # 2. X to dock_x at safe_y
+        ((50., 10., 25., 0.), D),                   # 2. -Y to dock entry
+        ((45., 10., 25., 0.), D),                   # 4. X -5 into the lock
+        ((45., 10., 25., -3.), L),                  # 5. retract 3: unlock
+        ((45., 80., 25., -3.), D),                  # 6. +Y back to safe_y
+        ((45., 80., 25., -2.5), L),                 # 7. extrude 0.5: lock
+        # Undocking T1
+        ((45., 80., 25., -2.5), T),                 # 1. Y to safe_y
+        ((115., 80., 25., -2.5), T),                # 2. X to the locked slot
+        ((115., 10., 25., -2.5), D),                # 2. -Y into the dock
+        ((115., 10., 25., -5.5), L),                # 3. retract 3: unlock
+        ((120., 10., 25., -5.5), D),                # 4. X +5 to dock_x
+        ((120., 80., 25., -5.5), D),                # 5. +Y back to safe_y
+        ((120., 80., 25., -5.), L),                 # 6. extrude 0.5: lock
+        ((150., 150., 25., -5.), T),                # 7. park at bed center
     ]
     assert_blocking(th)
     assert g.scripts[-3] == ("RESTORE_GCODE_STATE"
@@ -495,8 +498,8 @@ def test_park_only_goes_to_bed_center(tmp_path):
     setup_tools(printer, den)
     th = printer.toolhead
     printer.gcode.run("DD_SELECT_TOOL TOOL=-1")
-    assert th.moves[-2][0] == (45., 80., 25., -1.)  # drop-off step 5
-    assert th.moves[-1][0] == (150., 150., 25., -1.)
+    assert th.moves[-2][0] == (45., 80., 25., -2.5)  # docking step 7
+    assert th.moves[-1][0] == (150., 150., 25., -2.5)  # step 8: park
     assert_blocking(th)
     assert den.state.active_tool == -1
 
@@ -521,9 +524,9 @@ def test_tool_change_cold_extruder_uses_force_move(tmp_path):
     setup_tools(printer, den)
     printer.extruder.heater.can_extrude = False
     printer.gcode.run("T1")
-    # drop-off: unlock, reset; pick-up: unlock, lock
-    assert printer.force_moves == [('extruder', -3.), ('extruder', 2.),
-                                   ('extruder', -3.), ('extruder', 2.)]
+    # docking: unlock, lock; undocking: unlock, lock
+    assert printer.force_moves == [('extruder', -3.), ('extruder', .5),
+                                   ('extruder', -3.), ('extruder', .5)]
     assert all(m[0][3] == 0. for m in printer.toolhead.moves)
     assert_blocking(printer.toolhead)
 
@@ -1158,7 +1161,7 @@ def test_all_tools_use_the_shared_extruder(tmp_path):
     assert "extruder1" not in scripts
     assert "ACTIVATE_EXTRUDER" not in scripts
     # Every lock move is an E move of the one toolhead extruder
-    assert set(e_steps(printer.toolhead)) <= {-3., 2.}
+    assert set(e_steps(printer.toolhead)) <= {-3., .5}
     pa = [s for s in g.scripts if s.startswith("SET_PRESSURE_ADVANCE")]
     assert len(pa) == 4
     assert all("EXTRUDER=extruder " in s for s in pa)
@@ -1175,9 +1178,9 @@ def test_shared_extruder_reactivated_and_configurable(tmp_path):
     printer.gcode.run("T1")
     assert printer.activations == ['toolhead_extruder']
     assert printer.force_moves == [('toolhead_extruder', -3.),
-                                   ('toolhead_extruder', 2.),
+                                   ('toolhead_extruder', .5),
                                    ('toolhead_extruder', -3.),
-                                   ('toolhead_extruder', 2.)]
+                                   ('toolhead_extruder', .5)]
     assert den.get_status()['shared_extruder'] == 'toolhead_extruder'
 
 
@@ -1424,7 +1427,7 @@ def test_multi_hotend_motion_stays_on_shared_extruder(tmp_path):
     assert all("EXTRUDER=extruder " in s for s in g.scripts
                if s.startswith("SET_PRESSURE_ADVANCE"))
     # lock / unlock are E moves on the toolhead's (shared) extruder
-    assert set(e_steps(printer.toolhead)) <= {-3., 2.}
+    assert set(e_steps(printer.toolhead)) <= {-3., .5}
 
 
 def test_multi_hotend_extrude_check_uses_active_hotend(tmp_path):
@@ -1452,13 +1455,13 @@ def test_multi_hotend_lock_moves_check_moving_hotend(tmp_path):
     printer, den = make_shared(tmp_path, setup=multi_hotend(),
                                tools=tool_sections())
     heaters = printer.heaters
-    # T0 (docking) hot, T1 (picked up) cold: T0's unlock / reset are E
+    # T0 (docking) hot, T1 (picked up) cold: T0's unlock / lock are E
     # moves, T1's unlock / lock fall back to FORCE_MOVE on the shared
     # extruder
     heaters.lookup_heater('extruder1').can_extrude = False
     printer.gcode.run("T1")
-    assert printer.force_moves == [('extruder', -3.), ('extruder', 2.)]
-    assert e_steps(printer.toolhead) == [-3., 2.]
+    assert printer.force_moves == [('extruder', -3.), ('extruder', .5)]
+    assert e_steps(printer.toolhead) == [-3., .5]
 
 
 def test_multi_hotend_temp_commands(tmp_path):
@@ -2081,32 +2084,30 @@ def test_hash_color_line_is_a_comment_in_klipper(tmp_path):
 ######################################################################
 
 def test_tool_change_with_dock_extra_y(tmp_path):
-    """Entry point (bolts flush) -> on by dock_extra_y -Y to seat them;
-    the pull-back is a straight +clear_y_dist from there."""
+    """Docking pushes on dock_extra_y past the entry point; undocking goes
+    straight into that full dock position."""
     printer, den = make(tmp_path, tool_count=3, dock_extra_y=2)
     setup_tools(printer, den)
     g, th = printer.gcode, printer.toolhead
     g.run("T1")
     assert [m[0] for m in th.moves] == [
         (100., 100., 25., 0.),                      # z hop
-        (100., 80., 25., 0.),                       # gate: Y to safe_y
-        (50., 80., 25., 0.),                        # T0 approach
-        (50., 10., 25., 0.),                        # 1. entry point
-        (50., 8., 25., 0.),                         # 1. seat: -dock_extra_y
-        (45., 8., 25., 0.),                         # 2. slide into the slot
-        (45., 8., 25., -3.),                        # 3. unlock
-        (45., 78., 25., -3.),                       # 4. +clear_y_dist
-        (45., 78., 25., -1.),                       # 5. reset lock
-        (45., 80., 25., -1.),                       # gate: Y to safe_y
-        (115., 80., 25., -1.),                      # 1. T1 staging point
-        (115., 10., 25., -1.),                      # 2. entry point
-        (115., 8., 25., -1.),                       # 3. engagement depth
-        (115., 8., 25., -4.),                       # 4. unlock
-        (120., 8., 25., -4.),                       # 5. X+ exit
-        (120., 8., 25., -2.),                       # 6. lock
-        (120., 78., 25., -2.),                      # 7. +clear_y_dist
-        (120., 80., 25., -2.),                      # up to safe_y first
-        (150., 150., 25., -2.),                     # 8. bed center
+        (100., 80., 25., 0.),                       # 1. Y to safe_y
+        (50., 80., 25., 0.),                        # 2. X to dock_x
+        (50., 10., 25., 0.),                        # 2. -Y to dock entry
+        (50., 8., 25., 0.),                         # 3. push in 2 mm
+        (45., 8., 25., 0.),                         # 4. X -5 into the lock
+        (45., 8., 25., -3.),                        # 5. unlock
+        (45., 80., 25., -3.),                       # 6. back to safe_y
+        (45., 80., 25., -2.5),                      # 7. lock
+        (45., 80., 25., -2.5),                      # 1. Y to safe_y
+        (115., 80., 25., -2.5),                     # 2. X to the slot
+        (115., 8., 25., -2.5),                      # 2. -Y to dock_y - 2
+        (115., 8., 25., -5.5),                      # 3. unlock
+        (120., 8., 25., -5.5),                      # 4. X +5
+        (120., 80., 25., -5.5),                     # 5. back to safe_y
+        (120., 80., 25., -5.),                      # 6. lock
+        (150., 150., 25., -5.),                     # 7. bed center
     ]
     assert_blocking(th)
 
@@ -2122,7 +2123,8 @@ def test_slow_test_dock_with_dock_extra_y(tmp_path):
     assert [m[0][0] for m in seated] == [50., 45., 45.]   # seat, slide, unlock
     # seat and slide at verify_speed (the unlock is an extruder move)
     assert all(m[1] == pytest.approx(den.verify_speed) for m in seated[:2])
-    assert th.moves[-3][0][1] == 78.5                     # +clear_y_dist
+    assert th.moves[-3][0][1] == 80.                      # back to safe_y
+    assert th.moves[-2][0][3] - th.moves[-3][0][3] == .5  # lock
     assert th.moves[-1][0][:2] == (150., 150.)            # bed center
     assert_blocking(th)
     assert den.state.active_tool == -1
@@ -2363,16 +2365,19 @@ def test_safe_y_gate_is_first_and_x_only_behind_it(tmp_path):
     printer.gcode.run("T1")
     moves = [m[0] for m in th.moves]
     assert moves[0] == (100., 100., 25., 0.)            # z hop (lift only)
-    # drop-off: Y to safe_y first, waited for, before any X or Z move
+    # docking: Y to safe_y first, waited for, before any X or Z move
     assert moves[1] == (100., 120., 25., 0.)
     assert th.events[th.events.index(('move', moves[1])) + 1] == ('wait',)
     assert moves[2] == (50., 120., 25., 0.)             # X at safe_y
-    assert moves[3] == (50., 80., 25., 0.)              # then straight -Y
-    # pick-up: the gate again right after the drop-off's reset lock move
-    reset = moves.index((45., 80., 25., -1.))
-    assert moves[reset + 1] == (45., 120., 25., -1.)
-    assert moves[reset + 2] == (115., 120., 25., -1.)
-    assert moves[reset + 3] == (115., 80., 25., -1.)
+    assert moves[3] == (50., 10., 25., 0.)              # then -Y to dock_y
+    # the pull-back goes to safe_y, not a fixed distance
+    assert moves[6] == (45., 120., 25., -3.)
+    # undocking: the gate again right after the docking lock move
+    lock = moves.index((45., 120., 25., -2.5))
+    assert moves[lock + 1] == (45., 120., 25., -2.5)
+    assert moves[lock + 2] == (115., 120., 25., -2.5)
+    assert moves[lock + 3] == (115., 10., 25., -2.5)
+    assert (120., 120., 25., -5.5) in moves             # undock pull-back
     assert_blocking(th)
     # X travel only happens at or behind safe_y; in front of it the only
     # X moves are the dock_x_travel slides inside a dock (Y = dock_y)

@@ -225,56 +225,55 @@ Without sensors, the active tool is whatever the last tool change or `DD_SET_ACT
 
 ## Tool change sequence
 
-A tool change is two fixed sequences: **drop-off** of the attached hotend, then **pick-up** of the next one. Every step is a separate move, and the plugin waits for the motion queue to finish (`toolhead.wait_moves()`) after each one, so no move starts before the previous move or extruder lock/unlock has finished.
+A tool change is two fixed sequences: **docking** (drop-off) of the attached hotend, then **undocking** (pick-up) of the next one. Every step is a separate move, and the plugin waits for the motion queue to finish (`toolhead.wait_moves()`) after each one, so no step starts before the previous move or extruder lock/unlock has finished.
 
 Before any motion the plugin checks that both docks are calibrated, inside the [front dock zone](#front-dock-zone-front_dock_max_y) and in front of [`safe_y`](#safe-y-collision-avoidance-safe_y), [homes if needed](#automatic-homing-and-leveling), saves the G-code state and lifts Z by `z_hop`.
 
-**Drop-off** of the attached hotend `Ti` (defaults in brackets):
+**Docking / drop-off** of the attached hotend `Ti` (defaults in brackets):
 
 | Step | Move | Position |
 |---|---|---|
-| Gate | **Y only to `safe_y`**, finished before anything moves in X or Z | `safe_y` |
-| 0 | X to the dock at `safe_y` (on a floating gantry Z to `dock_z`), then straight `-Y` in front of the dock | `dock_x`, `dock_y + clear_y_dist` |
-| 1 | `-Y` to the entry point (bolts flush with the dock holes) | `dock_x`, `dock_y` |
-| 1b | Only with `dock_extra_y`: on to seat the bolts | `dock_y - dock_extra_y` |
-| 2 | X slide into the dock slot, `dock_x_travel` [-5 mm] | `dock_x + dock_x_travel` |
-| 3 | Extruder retract `lock_retract_dist` [3 mm]: unlock the hotend | (E only) |
-| 4 | Straight back `+clear_y_dist` [70 mm] out of the dock | `+70` in Y |
-| 5 | Extruder extrude `lock_engage_dist` [2 mm]: reset the lock | (E only) |
-| 6 | Next hotend chosen: pick it up. None (`DD_SELECT_TOOL TOOL=-1`, `DD_TEST_DOCK`): park at the bed center | |
+| 1 | **Move to `safe_y`:** Y only, before anything moves in X or Z | `Y = safe_y` |
+| 2 | **Align and enter:** X to `dock_x` (and Z to `dock_z` on a floating gantry) at `safe_y`, then `-Y` to the dock entry | `dock_x`, `safe_y` → `dock_y` |
+| 3 | **Push in**, only with `dock_extra_y` > 0: `-Y` to seat the hotend | `dock_y - dock_extra_y` |
+| 4 | **Slide into the dock lock:** X by `dock_x_travel` [-5 mm] | `dock_x - 5` |
+| 5 | **Unlock:** retract `lock_retract_dist` [3 mm] on the shared extruder | E `-3` |
+| 6 | **Pull back** straight `+Y` | `Y = safe_y` |
+| 7 | **Lock the extruder:** extrude `lock_engage_dist` [0.5 mm] | E `+0.5` |
+| 8 | Next hotend chosen: undock it. None (`DD_SELECT_TOOL TOOL=-1`, `DD_TEST_DOCK`): park at the bed center | `X_center`, `Y_center` |
 
-The gate and step 0 keep the toolhead clear of the dock bar and the parked hotends: it crosses the printer in X only along `safe_y`, and comes toward the docks only in straight `-Y` lines.
-
-**Pick-up** of the next hotend `Tj`:
+**Undocking / pick-up** of the next hotend `Tj`:
 
 | Step | Move | Position |
 |---|---|---|
-| Gate | **Y only to `safe_y`**, finished before anything moves in X or Z | `safe_y` |
-| 1 | Staging point: X at `safe_y` (and Z to `dock_z`), then straight `-Y` | `dock_x + dock_x_travel`, `dock_y + clear_y_dist` |
-| 2 | `-Y` to the entry point | `dock_y` |
-| 3 | Only with `dock_extra_y`: on to the engagement depth | `dock_y - dock_extra_y` |
-| 4 | Extruder retract `lock_retract_dist` [3 mm]: open the lock so the hotend seats | (E only) |
-| 5 | X back out of the slot, the opposite of `dock_x_travel` [+5 mm] | `dock_x` |
-| 6 | Extruder extrude `lock_engage_dist` [2 mm]: lock the hotend onto the toolhead | (E only) |
-| 7 | Straight back `+clear_y_dist` [70 mm] out of the dock | `+70` in Y |
-| 8 | Apply `Tj`'s offsets (`SET_GCODE_OFFSET`), pressure advance and retraction | |
+| 1 | **Move to `safe_y`:** Y only, before anything moves in X or Z | `Y = safe_y` |
+| 2 | **Align and enter the full dock position:** X to the locked slot `dock_x + dock_x_travel` (and Z to `dock_z`) at `safe_y`, then `-Y` into the dock | `dock_x - 5`, `safe_y` → `dock_y - dock_extra_y` |
+| 3 | **Unlock:** retract `lock_retract_dist` [3 mm] so the hotend engages fully | E `-3` |
+| 4 | **Slide to the dock unlock:** X back by `abs(dock_x_travel)` [+5 mm] | `dock_x` |
+| 5 | **Pull back** straight `+Y` | `Y = safe_y` |
+| 6 | **Lock the extruder:** extrude `lock_engage_dist` [0.5 mm] to lock the hotend onto the toolhead | E `+0.5` |
+| 7 | Apply `Tj`'s offsets (`offset_x/y/z` with `SET_GCODE_OFFSET`), pressure advance and retraction; then the next action, or park at the bed center | `X_center`, `Y_center` |
+
+The toolhead crosses the printer in X only along `safe_y`, and moves toward and away from the docks only in straight Y lines (plus the 5 mm slide inside the dock), so it stays clear of the dock bar and the parked hotends.
 
 **Where the toolhead ends up.**
 - **Not printing** (a tool change from the panel, the console or a macro): it parks at the **bed center** (`X_center`, `Y_center`) at the lifted Z, and the offset change is applied without a move.
 - **During a print:** the slicer's next move continues from where the tool change started, so the toolhead returns there (shifted by the offset difference) instead of parking. Travelling from the bed center at print height could drag across the part.
 - Either way it first goes back to `safe_y` and moves in X there; a target in front of `safe_y` is reached with a final straight Y move.
 
-Then the G-code state is restored, and the plugin waits for the new hotend's heater if it was heating. With sensors, the toolhead must read empty and the dock seated after step 5 of the drop-off, and the reverse after step 7 of the pick-up; otherwise the change stops with an error.
+Then the G-code state is restored, and the plugin waits for the new hotend's heater if it was heating. With sensors, the toolhead must read empty and the dock seated after docking, and the reverse after undocking; otherwise the change stops with an error.
+
+Per docking and undocking the extruder moves `-lock_retract_dist + lock_engage_dist`: with the defaults, 2.5 mm back. Set both to match your lock mechanism.
 
 If a hotend's heater is below `min_extrude_temp`, its extruder moves use `FORCE_MOVE` (needs `[force_move]` `enable_force_move: True`).
 
 ```ini
 # EXAMPLE - [dragons_den]
-dock_x_travel: -5.0       # X slide into the slot (pick-up slides back)
-lock_retract_dist: 3.0    # unlock
-lock_engage_dist: 2.0     # lock after a pick-up, reset after a drop-off
-clear_y_dist: 70.0        # straight +Y pull-back, and the staging distance
+dock_x_travel: -5.0       # X slide into the dock lock (undocking slides back)
+lock_retract_dist: 3.0    # unlock (both sequences)
+lock_engage_dist: 0.5     # lock, once back at safe_y (both sequences)
 dock_extra_y: 0.0         # extra -Y past the entry point
+safe_y: 100               # entry / exit line; unset: deepest dock Y + clear_y_dist
 ```
 
 ## Safe Y (collision avoidance): `safe_y`
@@ -282,10 +281,11 @@ dock_extra_y: 0.0         # extra -Y past the entry point
 `safe_y` is a Y line behind the dock bar and the parked hotends. It keeps every sideways move away from them:
 
 - **Gate:** every drop-off and every pick-up (tool changes, `DD_TEST_DOCK`, the wizard's verification dock) starts with a move **in Y only** to `safe_y`. The plugin waits for it to finish (`wait_moves()`) before anything moves in X or Z.
+- **Pull-back:** both sequences also pull straight back out of the dock to `safe_y`.
 - **X only behind it:** the toolhead travels in X only at `safe_y` or further back. In front of `safe_y` it moves only straight in Y, plus the `dock_x_travel` slide inside the dock itself. That also goes for the park at the bed center and the return to the print afterwards.
 - The Z hop at the start of a tool change (a lift only) comes before the gate, so the nozzle is clear of the print while it moves in Y.
 
-**Value.** Unset (default), it is the deepest dock's Y plus `clear_y_dist`: with docks at `Y=10` and `clear_y_dist: 70`, `safe_y` is 80, the line the toolhead already pulls back to. Set it further back when the parked hotends stick out more than `clear_y_dist`, or when other things in front (a purge bucket, a camera) need room:
+**Value.** Unset (default), it is the deepest dock's Y plus `clear_y_dist`: with docks at `Y=10` and `clear_y_dist: 70`, `safe_y` is 80. Set it further back when the parked hotends stick out more than `clear_y_dist`, or when other things in front (a purge bucket, a camera) need room:
 
 ```ini
 # EXAMPLE - [dragons_den]
@@ -378,7 +378,7 @@ front_dock_max_y: 60
 
 The calibration wizard stores the **entry point**: the toolhead position where the tops of the hotend's bolt heads sit **flush with the dock entry holes**, centered on them. You jog to that point and stop; you don't push the hotend into the dock.
 
-`dock_extra_y` (mm, default `0`) is how much further the toolhead then moves `-Y` (toward the front) to seat the bolts fully inside the dock: drop-off step 1b and pick-up step 3 of the [tool change sequence](#tool-change-sequence). Both go first to the entry point `dock_y`, then on to `dock_y - dock_extra_y`, and the pull-back is a straight `+clear_y_dist` from there. The slow verification dock (`DD_TEST_DOCK`, wizard step 4) uses the same moves at `verify_speed`.
+`dock_extra_y` (mm, default `0`) is how much further the toolhead then moves `-Y` (toward the front) to seat the bolts fully inside the dock: docking step 3 of the [tool change sequence](#tool-change-sequence) goes to the entry point `dock_y`, then on to `dock_y - dock_extra_y`; undocking step 2 goes straight into that full dock position. Both pull back to `safe_y` from there. The slow verification dock (`DD_TEST_DOCK`, wizard step 4) uses the same moves at `verify_speed`.
 
 ```ini
 # EXAMPLE - bolts need 2 mm more after the flush point
@@ -804,19 +804,20 @@ A prompt opens for each tool, starting at T0 (`TOOL=n` starts at another tool):
    - Align X and Y on a fixed gantry; X, Y and Z on a floating gantry.
    - Jogging works before homing: the plugin assumes mid-travel and measures the real position afterwards.
 3. Press **Accept**.
-   - The toolhead pulls back `clear_y_dist` in `+Y` (out of the front dock), then homes `Y`, `X` (and `Z` on a floating gantry).
+   - The toolhead pulls back `clear_y_dist` in `+Y` (out of the front dock; the dock position, and so `safe_y`, isn't known yet), then homes `Y`, `X` (and `Z` on a floating gantry).
    - The plugin counts the motor steps of that whole trip, works out the absolute dock position and saves it to `[dd_tool Ti]`.
    - A position outside the [front dock zone](#front-dock-zone-front_dock_max_y) (the rear half of the bed, or above `front_dock_max_y`) is rejected and not saved. Re-position and press Accept again.
 
    **Motor skips corrupt the step count. If anything skips or crashes, restart the sequence.**
 4. **Run slow verification dock?**
    - **Yes:** at `verify_speed` the toolhead:
-     1. moves to the approach point `dock_y + clear_y_dist`
-     2. enters the dock moving `-Y` to the entry point
-     3. moves on `dock_extra_y` to seat the bolts, then slides X by `dock_x_travel`
-     4. retracts `lock_retract_dist` to unlock
-     5. pulls straight back `+clear_y_dist`, leaving the tool in its dock
-     6. extrudes `lock_engage_dist` to reset the lock, and parks at the bed center
+     1. moves in Y to `safe_y`
+     2. aligns X (and Z) at `safe_y`, then enters the dock moving `-Y` to the entry point
+     3. pushes on `dock_extra_y` to seat the bolts
+     4. slides X by `dock_x_travel`
+     5. retracts `lock_retract_dist` to unlock
+     6. pulls straight back to `safe_y`, leaving the tool in its dock
+     7. extrudes `lock_engage_dist` to lock, and parks at the bed center
    - **No:** dock the tool by hand.
 5. Attach the next tool and press **Continue**.
 
@@ -860,9 +861,9 @@ Every nozzle tests the same bed spot, because the tool's XY offset is applied wh
 | `probe_type` | `usb_camera` | `eddy`, `sexball`, `usb_camera` or `no_probe` ([manual offsets](#manual-offsets-probe_type-no_probe)) |
 | `auto_home_leveling` | `auto` | After the automatic `G28` of an unhomed tool change: `auto`, `none`, `z_tilt` or `quad_gantry_level` ([details](#automatic-homing-and-leveling)) |
 | `dock_x_travel` | `-5.0` | X slide into the dock (undock uses the opposite sign) |
-| `lock_retract_dist` | `3.0` | Extruder retract that unlocks the hotend (drop-off and pick-up) |
-| `lock_engage_dist` | `2.0` | Extruder extrude that locks the hotend after a pick-up and resets the lock after a drop-off |
-| `clear_y_dist` | `70.0` | Pull-back clearance: the approach point is `dock_y + clear_y_dist` (`+Y`, toward the print area) |
+| `lock_retract_dist` | `3.0` | Extruder retract that unlocks, in docking and undocking |
+| `lock_engage_dist` | `0.5` | Extruder extrude that locks, at the end of docking and of undocking (once back at `safe_y`) |
+| `clear_y_dist` | `70.0` | Sets the automatic `safe_y` (deepest dock Y + `clear_y_dist`) and the calibration wizard's pull-back before it homes. Docking and undocking pull back to `safe_y` |
 | `front_dock_max_y` | middle of Y travel | Highest allowed dock Y (inclusive): the [front dock zone](#front-dock-zone-front_dock_max_y) |
 | `safe_y` | deepest dock Y + `clear_y_dist` | Y line behind the docks: the first move of every drop-off / pick-up, and X travel only there or further back ([details](#safe-y-collision-avoidance-safe_y)) |
 | `dock_extra_y` | `0` | Extra `-Y` travel past the calibrated entry point to seat the bolts ([details](#dock-depth-dock_extra_y)) |
