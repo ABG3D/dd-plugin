@@ -479,6 +479,8 @@ class DragonsDen:
         self._orig_temp_cmds = {}
         self._lock_tool = None      # hotend being locked / unlocked
         self.updated_from = None    # previous version, after an update
+        self.pid_tuning = None      # {'tool', 'heater', 'target'} while running
+        self.pid_result = None      # last DD_PID_TUNE result
         self._file_sections = {}    # dragonsnest.cfg sections, as saved
         self._running_config = {}   # the config Klipper started with
         self.config_conflicts = []
@@ -650,6 +652,10 @@ class DragonsDen:
              "Set a hotend's heater, fan, PID, pins and tuning"),
             ('DD_SET_TOOL_PARAMS', self.cmd_DD_SET_HOTEND,
              "Alias of DD_SET_HOTEND"),
+            ('DD_PID_TUNE', self.cmd_DD_PID_TUNE,
+             "PID-tune a hotend's own heater; SAVE=1 writes dragonsnest.cfg"),
+            ('DD_SET_TEMP', self.cmd_DD_SET_TEMP,
+             "Set one hotend's heater target (other hotends unchanged)"),
             ('DD_PID_CALIBRATE', self.cmd_DD_PID_CALIBRATE,
              "PID-tune a hotend's heater and save it to dragonsnest.cfg"),
             ('DD_QUERY_SENSORS', self.cmd_DD_QUERY_SENSORS,
@@ -1115,6 +1121,8 @@ class DragonsDen:
             'sensors': self._sensor_status(),
             'sensor_list': self._sensor_list(eventtime),
             'panel_layout': self.panel_layout,
+            'pid_tuning': self.pid_tuning,
+            'pid_result': self.pid_result,
             'dock_extra_y': self.dock_extra_y,
             'safe_y_effective': self._safe_y(),
             'auto_home_leveling_active': self._leveling() or 'none',
@@ -1637,6 +1645,308 @@ class DragonsDen:
                 args.append("%s=%.4f" % (key.upper(), value))
         if args:
             run("SET_RETRACTION " + " ".join(args))
+
+    def _make_temp_cmd(self, name, wait):
+        orig = self._orig_temp_cmds[name]
+
+        def cmd(gcmd):
+            tool = gcmd.get_int('T', None)
+            if tool is None:
+                tool = self.state.active_tool
+            heater = self._heater_name(tool) if 0 <= tool < self.tool_count \
+                else None
+            if heater is None or heater == self.extruder_name:
+                orig(gcmd)
+                return
+            temp = gcmd.get_float('S', 0.)
+            self.pheaters.set_temperature(
+                self.pheaters.lookup_heater(heater), temp, wait)
+        return cmd
+
+    def _heater_handoff_start(self, current, target):
+        """Carry the print temperature from the outgoing hotend to the
+        incoming one when they have different heaters. Heats the target
+        while it is still docked. Returns the temperature to wait for."""
+        old_h = self._heater_name(current)
+        new_h = self._heater_name(target)
+        if old_h is None or new_h is None or old_h == new_h:
+            return None
+        temp = self._heater_target(old_h)
+        if temp > 0.:
+            self._set_heater(new_h, temp)
+            return temp
+        return None
+
+    def _heater_handoff_docked(self, current, target):
+        old_h = self._heater_name(current)
+        if old_h is None or old_h == self._heater_name(target):
+            return
+        self._set_heater(old_h, self._tool_params(current).standby_temp)
+
+    def _heater_section(self, heater):
+        """Config section of a heater: [extruder] / [extruderN] or
+        [heater_generic <name>]."""
+        if heater == self.extruder_name or re.match(r"^extruder\d*$", heater):
+            return heater
+        obj = self.printer.lookup_object(heater, None)
+        if obj is not None and hasattr(obj, 'get_heater'):
+            return heater
+        return "heater_generic %s" % (heater,)
+
+    @staticmethod
+    def _default_fan_name(tool):
+        return "hotend_fan%s" % ("%d" % (tool,) if tool else "",)
+
+    def _parse_params(self, gcmd, table):
+        out = {}
+        for param, option, spec in table:
+            raw = gcmd.get(param, None)
+            if raw is None:
+                continue
+            try:
+                out[option] = _parse_setting(option, raw.strip(), spec)
+            except ValueError as e:
+                raise gcmd.error("Dragons Den: %s" % (e,))
+        return out
+
+    def cmd_DD_SET_HOTEND(self, gcmd):
+        """Change a hotend's settings and save them to its sections in
+        dragons-den/dragonsnest.cfg:
+          [dd_tool Tn]           HEATER, FAN, DOCK_SENSOR_PIN, pressure
+                                 advance, retraction, standby temperature
+          heater ([extruderN])   HEATER_PIN, SENSOR_TYPE, SENSOR_PIN, PID_KP..
+          [heater_fan <fan>]     FAN_PIN, FAN_MAX_POWER, FAN_HEATER_TEMP
+        Tuning applies at once; hardware needs a Klipper restart."""
+        tool = gcmd.get_int('TOOL', minval=0)
+        self._check_tool(tool)
+        params = self.tools.setdefault(tool, ToolParams(
+            tool, self.extruder_name, self.extruder_name))
+        heaters = set(self.pheaters.get_all_heaters())
+        tool_text, restart = {}, []
+        heater_hw = self._parse_params(gcmd, HEATER_HW)
+        fan_hw = self._parse_params(gcmd, FAN_HW)
+        heater = gcmd.get('HEATER', None)
+        new_heater = False
+        if heater is not None:
+            heater = heater.strip()
+            if heater not in heaters and re.match(r"^extruder\d+$", heater) \
+                    and heater_hw:
+                new_heater = True       # created by this command
+                restart.append("heater %s" % (heater,))
+            else:
+                err = self._heater_problem(tool, heater)
+                if err:
+                    raise gcmd.error("Dragons Den: " + err)
+            tool_text['heater'] = heater
+        target_heater = heater or params.heater
+        fan = gcmd.get('FAN', None)
+        if fan is not None:
+            fan = fan.strip()
+            if fan.lower() in ('', 'none'):
+                fan = None
+        elif fan_hw and params.fan is None:
+            fan = self._default_fan_name(tool)
+        new_fan = (fan is not None and fan_hw
+                   and self._fan_object(fan) is None)
+        if fan is not None or gcmd.get('FAN', None) is not None:
+            if not new_fan and not new_heater:
+                err = self._fan_problem(tool, fan, target_heater)
+                if err:
+                    raise gcmd.error("Dragons Den: " + err)
+            tool_text['fan'] = fan
+        elif heater is not None and not new_heater:
+            err = self._fan_problem(tool, params.fan, heater)
+            if err:
+                raise gcmd.error("Dragons Den: %s (change FAN= too)" % (err,))
+        target_fan = fan if 'fan' in tool_text else params.fan
+        floats = {}
+        for param, attr, option in TOOL_FLOATS:
+            raw = gcmd.get(param, None)
+            if raw is None:
+                continue
+            if raw.strip().lower() in ('', 'none'):
+                floats[attr] = (option, None)
+                continue
+            try:
+                value = float(raw)
+            except ValueError:
+                raise gcmd.error("Dragons Den: %s must be a number" % (param,))
+            if value < 0.:
+                raise gcmd.error("Dragons Den: %s must be >= 0" % (param,))
+            floats[attr] = (option, value)
+        color = gcmd.get('COLOR', None)
+        color_given = color is not None
+        if color_given:
+            try:
+                color = _parse_color(color)
+            except ValueError as e:
+                raise gcmd.error("Dragons Den: %s" % (e,))
+            tool_text['color'] = _format_color(color)
+        pin = gcmd.get('DOCK_SENSOR_PIN', None)
+        if pin is not None:
+            try:
+                pin = _parse_setting('dock_sensor_pin', pin.strip(), PIN_SPEC)
+            except ValueError as e:
+                raise gcmd.error("Dragons Den: %s" % (e,))
+            tool_text['dock_sensor_pin'] = pin
+            restart.append("dock sensor pin")
+        for attr, (option, value) in floats.items():
+            tool_text[option] = None if value is None else _format_setting(
+                value)
+        if not (tool_text or heater_hw or fan_hw):
+            raise gcmd.error("Dragons Den: no hotend settings given")
+        sections = {}
+        tsec = params.section if tool in self.tool_sections \
+            else self.nest.tool_section(tool)
+        if tool_text:
+            if ("[%s]" % tsec) not in self._file_headers():
+                tool_text = dict([('tool_number', str(tool))]
+                                 + list(tool_text.items()))
+            sections[tsec] = tool_text
+        if heater_hw:
+            hsec = self._heater_section(target_heater)
+            if target_heater not in heaters:
+                # A new heater-only [extruderN]: Klipper needs these too
+                missing = [k for k in ('heater_pin', 'sensor_type',
+                                       'sensor_pin') if k not in heater_hw]
+                if missing:
+                    raise gcmd.error(
+                        "Dragons Den: new heater [%s] needs %s" % (
+                            hsec, ", ".join(m.upper() for m in missing)))
+                for k, v in NEW_HEATER_DEFAULTS:
+                    heater_hw.setdefault(k, v)
+            sections[hsec] = {k: _format_setting(v)
+                              for k, v in heater_hw.items()}
+            restart.append("[%s]" % (hsec,))
+        if fan_hw:
+            if target_fan is None:
+                target_fan = self._default_fan_name(tool)
+                tool_text['fan'] = target_fan
+                sections.setdefault(tsec, tool_text)
+            fsec = "heater_fan %s" % (target_fan,)
+            if self._fan_object(target_fan) is None:
+                if 'pin' not in fan_hw:
+                    raise gcmd.error("Dragons Den: new [%s] needs FAN_PIN"
+                                     % (fsec,))
+                fan_hw.setdefault('heater', target_heater)
+                fan_hw.setdefault('heater_temp', 50.)
+            sections[fsec] = {k: _format_setting(v) for k, v in fan_hw.items()}
+            restart.append("[%s]" % (fsec,))
+        try:
+            self.nest.update_sections(sections)
+        except (IOError, OSError) as e:
+            raise self._error("unable to write %s: %s" % (self.nest.path, e))
+        self._reload_file_sections()
+        # Live changes
+        for attr, (option, value) in floats.items():
+            setattr(params, attr, value if value is not None or
+                    attr != 'standby_temp' else 0.)
+        if heater is not None and not new_heater:
+            params.heater = heater
+        if 'fan' in tool_text and (tool_text['fan'] is None
+                                   or self._fan_object(tool_text['fan'])):
+            params.fan = tool_text['fan']
+        if floats and tool == self.state.active_tool:
+            self._apply_tool_tuning(tool)
+        if color_given:
+            params.color = color
+            self._sync_tool_macros()
+        msg = "T%d %s, saved to %s" % (tool, params.describe(),
+                                       self.nest.path)
+        if restart:
+            self.restart_pending = True
+            msg += ". RESTART Klipper to apply %s" % (", ".join(restart),)
+        self._respond(msg)
+
+    def _file_headers(self):
+        return set("[%s]" % (sec,) for sec in self._file_sections)
+
+    def _reload_file_sections(self):
+        try:
+            self._file_sections = self.nest.read_sections()
+        except NestError as e:
+            logging.warning("dragons_den: %s", e)
+            self._file_sections = {}
+
+    def cmd_DD_PID_CALIBRATE(self, gcmd):
+        """Older form of DD_PID_TUNE: TOOL (default: active) TARGET=t"""
+        tool = gcmd.get_int('TOOL', self.state.active_tool, minval=0)
+        self._pid_tune(tool, gcmd.get_float('TARGET', above=0.), True)
+
+    def cmd_DD_PID_TUNE(self, gcmd):
+        """DD_PID_TUNE TOOL=n [TEMP=200] [SAVE=1]: PID_CALIBRATE that
+        hotend's own heater; SAVE=1 writes control/pid_Kp/Ki/Kd into its
+        heater section of dragonsnest.cfg, SAVE=0 only reports them (and
+        leaves them for SAVE_CONFIG)."""
+        tool = gcmd.get_int('TOOL', minval=0)
+        temp = gcmd.get_float('TEMP', gcmd.get_float('TARGET', 200.),
+                              above=0.)
+        self._pid_tune(tool, temp, bool(gcmd.get_int('SAVE', 1)))
+
+    def _pid_tune(self, tool, target, save):
+        """PID_CALIBRATE the hotend's own heater (its [heater_fan] runs by
+        itself above heater_temp) and take the result from configfile's
+        pending SAVE_CONFIG items."""
+        self._check_tool(tool)
+        heater = self._heater_name(tool)
+        section = self._heater_section(heater)
+        self.pid_tuning = {'tool': tool, 'heater': heater,
+                           'target': target}
+        try:
+            self._run("PID_CALIBRATE HEATER=%s TARGET=%.1f"
+                      % (heater, target))
+        finally:
+            self.pid_tuning = None
+        configfile = self.printer.lookup_object('configfile')
+        pending = configfile.get_status(self.reactor.monotonic()).get(
+            'save_config_pending_items', {})
+        found = {k.lower(): v for k, v in pending.get(section, {}).items()}
+        if 'pid_kp' not in found:
+            raise self._error("PID_CALIBRATE gave no result for [%s]"
+                              % (section,))
+        values = {'control': found.get('control', 'pid')}
+        for key in ('pid_Kp', 'pid_Ki', 'pid_Kd'):
+            values[key] = found[key.lower()]
+        self.pid_result = dict(values, tool=tool, section=section,
+                               target=target, saved=save)
+        if not save:
+            self._respond("T%d PID for [%s]: Kp=%s Ki=%s Kd=%s (not saved:"
+                          " DD_PID_TUNE SAVE=1, or the Save PID button)"
+                          % (tool, section, values['pid_Kp'],
+                             values['pid_Ki'], values['pid_Kd']))
+            return
+        self.nest.update_settings(section, values)
+        self._reload_file_sections()
+        remove = getattr(configfile, 'remove_section', None)
+        if remove is not None:
+            remove(section)
+        self.restart_pending = True
+        self._respond("T%d PID saved to [%s] in %s: Kp=%s Ki=%s Kd=%s."
+                      " RESTART Klipper (or FIRMWARE_RESTART) to apply." % (
+                          tool, section, self.nest.path, values['pid_Kp'],
+                          values['pid_Ki'], values['pid_Kd']))
+
+    def cmd_DD_SET_TEMP(self, gcmd):
+        """DD_SET_TEMP TOOL=n TEMP=t [WAIT=1]: the target of that hotend's
+        own heater only; every other hotend keeps its target."""
+        tool = gcmd.get_int('TOOL', minval=0)
+        self._check_tool(tool)
+        temp = gcmd.get_float('TEMP', gcmd.get_float('TARGET', None),
+                              minval=0.)
+        if temp is None:
+            raise gcmd.error("Dragons Den: DD_SET_TEMP needs TEMP=")
+        name = self._heater_name(tool)
+        heater = self.pheaters.lookup_heater(name)
+        try:
+            self.pheaters.set_temperature(heater, temp, False)
+        except self.printer.command_error as e:
+            raise gcmd.error("Dragons Den: T%d [%s]: %s" % (tool, name, e))
+        if gcmd.get_int('WAIT', 0) and temp > 0.:
+            self._run('TEMPERATURE_WAIT SENSOR="%s" MINIMUM=%.1f'
+                      % (self._sensor_name(name),
+                         max(0., temp - self.temp_tolerance)))
+        self._respond("T%d [%s] target %s" % (
+            tool, name, "off" if not temp else "%s C" % (_num(temp),)))
 
     def _make_temp_cmd(self, name, wait):
         orig = self._orig_temp_cmds[name]

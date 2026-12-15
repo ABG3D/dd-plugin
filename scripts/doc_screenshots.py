@@ -191,6 +191,11 @@ def scenarios(tmp):
     p, den = build_printer(os.path.join(tmp, "d"), probe_type='no_probe')
     seat(p, True, {0: True, 1: False, 2: True})
     out['noprobe'] = status(p, den)
+    # PID tuning T1 at 200 C (the Settings T1 tab shows it live)
+    p, den = build_printer(os.path.join(tmp, "e"))
+    heat(p, {'extruder1': (187.3, 200.)}, {'hotend_fan1': 1.})
+    den.pid_tuning = {'tool': 1, 'heater': 'extruder1', 'target': 200.}
+    out['pidtune'] = status(p, den)
     return out
 
 
@@ -276,7 +281,7 @@ SHOTS = [
      {'drawer': 'layout', '_width': 640}),
     ("settings-toolhead.png", "main", None, "dark",
      {'drawer': 'toolhead', '_width': 640}),
-    ("settings-hotend.png", "main", None, "dark",
+    ("settings-hotend.png", "pidtune", None, "dark",
      {'drawer': 'T1', '_width': 640}),
 ]
 

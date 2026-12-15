@@ -2534,3 +2534,105 @@ def test_safe_y_default_from_docks(tmp_path):
     assert den.get_status()['safe_y_effective'] == 95.  # 25 + 70
     den.state.docks[2] = [190., 260., None]
     assert den._safe_y() == 300.                        # capped at Y max
+
+
+######################################################################
+# Per-hotend temperature (DD_SET_TEMP) and PID tuning (DD_PID_TUNE)
+######################################################################
+
+def targets(printer):
+    return {n: printer.heaters.lookup_heater(n).target
+            for n in ('extruder', 'extruder1', 'extruder2')}
+
+
+def test_set_temp_changes_only_that_hotend(tmp_path):
+    printer, den = make_shared(tmp_path, setup=multi_hotend(),
+                               tools=tool_sections())
+    g = printer.gcode
+    g.run("DD_SET_TEMP TOOL=0 TEMP=200")
+    g.run("DD_SET_TEMP TOOL=2 TEMP=150")
+    g.run("DD_SET_TEMP TOOL=1 TEMP=240")
+    assert targets(printer) == {'extruder': 200., 'extruder1': 240.,
+                                'extruder2': 150.}
+    g.run("DD_SET_TEMP TOOL=1 TEMP=0")            # Off: T1 only
+    assert targets(printer) == {'extruder': 200., 'extruder1': 0.,
+                                'extruder2': 150.}
+    assert "T1 [extruder1] target off" in g.info[-1]
+    # the active tool doesn't matter
+    assert den.state.active_tool == 0
+    status = den.get_status()['tools']
+    assert (status['T2']['target'], status['T0']['target']) == (150., 200.)
+
+
+def test_set_temp_wait_and_errors(tmp_path):
+    printer, den = make_shared(tmp_path, setup=multi_hotend(),
+                               tools=tool_sections())
+    g = printer.gcode
+    g.run("DD_SET_TEMP TOOL=2 TEMP=210 WAIT=1")
+    assert g.scripts[-1] == ('TEMPERATURE_WAIT SENSOR="extruder2"'
+                             ' MINIMUM=208.0')
+    with pytest.raises(CommandError, match="needs TEMP"):
+        g.run("DD_SET_TEMP TOOL=1")
+    with pytest.raises(CommandError, match="invalid tool 5"):
+        g.run("DD_SET_TEMP TOOL=5 TEMP=200")
+
+
+def test_m104_with_tool_index_leaves_others(tmp_path):
+    printer, den = make_shared(tmp_path, setup=multi_hotend(),
+                               tools=tool_sections())
+    g = printer.gcode
+    g.run("DD_SET_TEMP TOOL=0 TEMP=190")
+    g.run("DD_SET_TEMP TOOL=2 TEMP=170")
+    g.run("M104 T1 S230")
+    assert targets(printer) == {'extruder': 190., 'extruder1': 230.,
+                                'extruder2': 170.}
+
+
+def test_pid_tune_writes_the_hotends_section(tmp_path):
+    printer, den = from_template(tmp_path)
+    seen = []
+    orig = printer.gcode.handlers['PID_CALIBRATE']
+    printer.gcode.handlers['PID_CALIBRATE'] = lambda gcmd: (
+        seen.append(den.get_status()['pid_tuning']), orig(gcmd))
+    before = read_cfg(nest_path(tmp_path))
+    printer.gcode.run("DD_PID_TUNE TOOL=1")            # TEMP defaults 200
+    assert printer.pid_runs == [('extruder1', 200.)]
+    assert seen == [{'tool': 1, 'heater': 'extruder1', 'target': 200.}]
+    assert den.get_status()['pid_tuning'] is None
+    after = read_cfg(nest_path(tmp_path))
+    e1 = after['extruder1']
+    assert (e1['control'], e1['pid_kp'], e1['pid_ki'], e1['pid_kd']) == (
+        'pid', '21.500', '1.250', '92.400')
+    # only [extruder1] changed: T0's [extruder] PID is untouched
+    assert after['extruder'] == before['extruder']
+    text = nest_path(tmp_path).read_text()
+    start = text.index("\n[extruder1]\n")
+    block = text[start:text.index("\n[heater_fan hotend_fan1]\n", start)]
+    assert "pid_Kp: 21.500" in block
+    assert den.get_status()['pid_result']['saved'] is True
+    assert "RESTART Klipper (or FIRMWARE_RESTART)" in printer.gcode.info[-1]
+
+
+def test_pid_tune_without_saving(tmp_path):
+    printer, den = from_template(tmp_path)
+    before = nest_path(tmp_path).read_text()
+    printer.gcode.run("DD_PID_TUNE TOOL=1 TEMP=235 SAVE=0")
+    assert printer.pid_runs == [('extruder1', 235.)]
+    assert nest_path(tmp_path).read_text() == before
+    assert 'extruder1' in printer.configfile.pending    # for SAVE_CONFIG
+    r = den.get_status()['pid_result']
+    assert (r['pid_Kp'], r['saved'], r['tool']) == ('21.500', False, 1)
+    assert "not saved" in printer.gcode.info[-1]
+
+
+def test_manual_pid_saved_to_hotend_section(tmp_path):
+    """The panel's Save PID button: DD_SET_HOTEND with the PID fields"""
+    printer, den = from_template(tmp_path)
+    before = read_cfg(nest_path(tmp_path))['extruder1']
+    printer.gcode.run("DD_SET_HOTEND TOOL=0 CONTROL=pid PID_KP=25.1"
+                      " PID_KI=1.3 PID_KD=101.5")
+    cfg = read_cfg(nest_path(tmp_path))
+    e0 = cfg['extruder']
+    assert (e0['pid_kp'], e0['pid_ki'], e0['pid_kd']) == (
+        '25.1', '1.3', '101.5')
+    assert cfg['extruder1'] == before                # T1 untouched

@@ -77,7 +77,10 @@
   .v-btn.v-btn--active { box-shadow: 0 0 0 2px rgb(var(--v-theme-primary)); }
   .subhead { font-size: 14px; font-weight: 500; margin: 16px 0 4px; }
   .hw-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
-  .hw-grid fieldset { border: 1px solid rgba(var(--v-theme-on-surface), var(--v-border-opacity)); border-radius: 4px; margin: 0; padding: 6px 10px; }
+  .hw-grid fieldset { border: 1px solid rgba(var(--v-theme-on-surface), var(--v-border-opacity)); border-radius: 4px; margin: 0; padding: 6px 10px;
+                     min-width: 0; /* fieldsets otherwise never shrink below their content */ }
+  .hw-grid .v-btn { white-space: normal; text-align: left; }
+  #pid-status { white-space: normal; display: block; border-radius: 6px; padding: 4px 8px; margin: 4px 0; }
   .hw-grid legend { font-size: 12px; opacity: .7; padding: 0 4px; }
   .hw-grid label { display: block; font-size: 12px; margin: 4px 0; }
   .hw-grid label input { display: block; width: 100%; box-sizing: border-box; }
@@ -301,6 +304,15 @@
       <select id="hw-tool" class="hidden" aria-hidden="true"></select>
       <div class="row" style="margin-top:0"><b id="hotend-title">T0</b><span class="hint" id="hw-sections"></span></div>
       <div class="hw-grid">
+        <fieldset><legend>Temperature</legend>
+          <div class="row" style="margin-top:0"><span class="v-chip text-primary" id="hotend-temp-live">– / – °C</span></div>
+          <div class="row">
+            <input id="hotend-temp-target" type="number" min="0" step="1" list="temp-presets" style="width:6em" placeholder="°C" aria-label="Target temperature">
+            <button class="v-btn bg-primary" id="hotend-temp-set">Set Temp</button>
+            <button class="v-btn" id="hotend-temp-off">Off</button>
+          </div>
+          <div class="hint">Only this hotend's heater (DD_SET_TEMP); the other hotends keep their targets.</div>
+        </fieldset>
         <fieldset><legend>Color</legend>
           <div class="color-row" id="hotend-color"></div>
           <div class="hint">Saved as <code>color: RRGGBB</code> (no <code>#</code>).</div>
@@ -337,14 +349,16 @@
           <label>Max temp <input data-hw="MAX_TEMP" data-src="heater.max_temp" inputmode="decimal"></label>
           <label>min_extrude_temp <input data-hw="MIN_EXTRUDE_TEMP" data-src="heater.min_extrude_temp" inputmode="decimal"></label>
         </fieldset>
-        <fieldset><legend>PID</legend>
-          <label>Kp <input data-hw="PID_KP" data-src="heater.pid_Kp" inputmode="decimal"></label>
-          <label>Ki <input data-hw="PID_KI" data-src="heater.pid_Ki" inputmode="decimal"></label>
-          <label>Kd <input data-hw="PID_KD" data-src="heater.pid_Kd" inputmode="decimal"></label>
+        <fieldset><legend>PID Calibration</legend>
+          <label>pid_Kp <input data-hw="PID_KP" data-src="heater.pid_Kp" inputmode="decimal"></label>
+          <label>pid_Ki <input data-hw="PID_KI" data-src="heater.pid_Ki" inputmode="decimal"></label>
+          <label>pid_Kd <input data-hw="PID_KD" data-src="heater.pid_Kd" inputmode="decimal"></label>
           <div class="row">
-            <input id="pid-target" value="245" inputmode="decimal" style="width:5em"> °C
-            <button class="v-btn" id="pid-btn">PID Tune</button>
+            <input id="pid-target" type="number" value="200" min="1" step="1" style="width:5.5em" aria-label="PID tuning temperature"> °C
+            <button class="v-btn bg-warning" id="pid-btn">Run PID Tune</button>
           </div>
+          <div class="hint" id="pid-status">Tunes this hotend's own heater (PID_CALIBRATE); the result is saved to its heater section.</div>
+          <div class="row"><button class="v-btn bg-primary" id="pid-save">Save PID to dragonsnest.cfg</button></div>
         </fieldset>
         <fieldset><legend>Hotend fan</legend>
           <label>Fan pin <input data-hw="FAN_PIN" data-src="fan.pin" placeholder="EBBCan:PA0"></label>
@@ -406,11 +420,12 @@
     <div class="v-card-text">
       <div class="hint" id="shared-extruder">All hotends share one extruder.</div>
       <table>
-        <thead><tr><th>Tool</th><th>Heater</th><th>Temp / Target</th><th>Heater fan</th><th>Configure heater / fan</th></tr></thead>
+        <thead><tr><th>Tool</th><th>Heater</th><th>Temp / Target</th><th>Set temp</th><th>Heater fan</th><th>Configure heater / fan</th></tr></thead>
         <tbody id="hotend-table"></tbody>
       </table>
       <datalist id="heater-list"></datalist>
       <datalist id="fan-list"></datalist>
+      <datalist id="temp-presets"><option value="0"><option value="150"><option value="180"><option value="200"><option value="210"><option value="220"><option value="230"><option value="240"><option value="250"><option value="260"><option value="280"></datalist>
       <div class="hint">Saves to <code>[dd_tool Tn]</code> in dragons-den/dragonsnest.cfg with DD_SET_HOTEND and applies at once. Heaters are <code>[extruder]</code> (T0) and the heater-only <code>[extruderN]</code> sections; fans are <code>[heater_fan …]</code> sections.</div>
       <div class="v-alert error hidden" id="conflict-alert"></div>
     </div>
@@ -788,9 +803,18 @@
           gcode('DD_SET_HOTEND TOOL=' + i + (hv ? ' HEATER=' + hv : '') + ' FAN=' + (fv || 'none'));
         };
         heater.oninput = fan.oninput = (ev) => { ev.target.dataset.dirty = '1'; };
+        // Independent target per hotend: DD_SET_TEMP touches only this one
+        const tt = el('input', { className: 'hotend-target', type: 'number', min: 0, step: 1, style: 'width:5.5em', placeholder: '°C' });
+        tt.setAttribute('list', 'temp-presets'); tt.setAttribute('aria-label', 'T' + i + ' target temperature');
+        const tset = btn('Set', 'primary'), toff = btn('Off', 'secondary');
+        tset.title = 'Set T' + i + ' temperature'; toff.title = 'Turn T' + i + "'s heater off";
+        tset.onclick = () => { if (tt.value !== '') setTemp(i, tt.value); };
+        toff.onclick = () => setTemp(i, 0);
         row = el('tr', { dataset: { tool: i } }, [
           el('td', { className: 'hotend-tool' }), el('td', { className: 'hotend-heater-name' }),
-          el('td', { className: 'hotend-temp' }), el('td', { className: 'hotend-fan-state' }),
+          el('td', { className: 'hotend-temp' }),
+          el('td', {}, [el('div', { className: 'row', style: 'margin:0;flex-wrap:nowrap' }, [tt, tset, toff])]),
+          el('td', { className: 'hotend-fan-state' }),
           el('td', {}, [el('div', { className: 'row', style: 'margin:0' }, [heater, fan, save])]),
         ]);
         tbody.appendChild(row);
@@ -855,7 +879,41 @@
     hwInputs().forEach(i => { i.dataset.dirty = ''; });
     gcode('DD_SET_HOTEND TOOL=' + $('hw-tool').value + ' ' + parts.join(' '));
   };
-  $('pid-btn').onclick = () => gcode('DD_PID_CALIBRATE TOOL=' + $('hw-tool').value + ' TARGET=' + Number($('pid-target').value));
+  // ---- Per-hotend temperature and PID calibration ----
+  function setTemp(i, t) { gcode('DD_SET_TEMP TOOL=' + i + ' TEMP=' + Math.max(0, Number(t) || 0)); }
+  $('hotend-temp-set').onclick = () => { if ($('hotend-temp-target').value !== '') setTemp($('hw-tool').value, $('hotend-temp-target').value); };
+  $('hotend-temp-off').onclick = () => setTemp($('hw-tool').value, 0);
+  $('pid-btn').onclick = () => {
+    const t = Number($('pid-target').value) || 200;
+    $('pid-status').textContent = 'Starting PID tune of T' + $('hw-tool').value + ' at ' + t + ' °C…';
+    gcode('DD_PID_TUNE TOOL=' + $('hw-tool').value + ' TEMP=' + t + ' SAVE=1');
+  };
+  $('pid-save').onclick = () => {
+    const vals = ['PID_KP', 'PID_KI', 'PID_KD'].map(k => [k, document.querySelector('#hw-fields input[data-hw="' + k + '"]').value.trim()]);
+    if (vals.some(([, v]) => v === '' || isNaN(Number(v)))) { toast('Enter numbers for pid_Kp, pid_Ki and pid_Kd'); return; }
+    document.querySelectorAll('#hw-fields input[data-hw^="PID_"]').forEach(inp => { inp.dataset.dirty = ''; });
+    gcode('DD_SET_HOTEND TOOL=' + $('hw-tool').value + ' CONTROL=pid ' + vals.map(([k, v]) => k + '=' + Number(v)).join(' '));
+  };
+  // Live values in the open hotend tab: temperature and PID tuning state
+  function renderHotendLive(dd) {
+    const i = Number($('hw-tool').value || 0), h = (dd.tools || {})['T' + i] || {};
+    $('hotend-temp-live').textContent = (h.heater || '?') + ' ' + tempText(h);
+    const tuning = dd.pid_tuning, res = dd.pid_result;
+    const ps = $('pid-status'), busyTune = !!tuning;
+    $('pid-btn').disabled = busyTune; $('pid-save').disabled = busyTune;
+    if (busyTune) {
+      const th = (dd.tools || {})['T' + tuning.tool] || {};
+      ps.className = 'v-chip text-warning';
+      ps.textContent = 'PID tuning T' + tuning.tool + ' [' + tuning.heater + '] at ' + num1(tuning.target) + ' °C… now ' + num1(th.temperature) + ' °C';
+    } else if (res && res.tool === i) {
+      ps.className = 'v-chip text-success';
+      ps.textContent = 'Last tune ' + num1(res.target) + ' °C: Kp ' + res.pid_Kp + ' Ki ' + res.pid_Ki + ' Kd ' + res.pid_Kd +
+        (res.saved ? ' · saved, restart Klipper to apply' : ' · not saved');
+    } else if (ps.className) {
+      ps.className = 'hint';
+      ps.textContent = "Tunes this hotend's own heater (PID_CALIBRATE); the result is saved to its heater section.";
+    }
+  }
 
   function render() {
     const dd = st.dragons_den, th = st.toolhead, wh = st.webhooks || {};
@@ -888,6 +946,7 @@
     renderSensors(dd);
     renderHotends(dd);
     renderHotendTabs(dd);
+    renderHotendLive(dd);
     syncLayout(dd);
 
     // Calibration controls of the running probe_type only

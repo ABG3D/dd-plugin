@@ -20,6 +20,7 @@ This is the complete guide to the Dragons Den Klipper plugin. The [project READM
 - [Persistence: `dragons-den/dragonsnest.cfg`](#persistence-dragons-dendragonsnestcfg)
 - [Mainsail panel guide](#mainsail-panel-guide)
 - [Hotend colors](#hotend-colors)
+- [Hotend temperatures and PID tuning](#hotend-temperatures-and-pid-tuning)
 - [First-run calibration](#first-run-calibration)
 - [Configuration reference](#configuration-reference)
 - [G-code commands](#g-code-commands)
@@ -563,7 +564,7 @@ What writes where:
 |---|---|
 | `DD_CALIBRATE_DOCKS` | `dock_x`, `dock_y` (and `dock_z`) in `[dd_tool Tn]` |
 | `DD_CALIBRATE_OFFSETS`, `DD_PAPER_TEST`, `DD_SET_OFFSET` | `offset_x`, `offset_y`, `offset_z` in `[dd_tool Tn]` |
-| `DD_PID_CALIBRATE TOOL=n TARGET=t` | `control`, `pid_Kp`, `pid_Ki`, `pid_Kd` in the hotend's heater section (`[extruder]` / `[extruderN]`). The result is taken out of `SAVE_CONFIG`, so `printer.cfg` can't override it. Mainsail may still show a pending `SAVE_CONFIG`; it only clears an old auto-saved PID |
+| `DD_PID_TUNE TOOL=n [TEMP=200]` (`DD_PID_CALIBRATE TOOL=n TARGET=t`) | `control`, `pid_Kp`, `pid_Ki`, `pid_Kd` in the hotend's heater section (`[extruder]` / `[extruderN]`). The result is taken out of `SAVE_CONFIG`, so `printer.cfg` can't override it. Mainsail may still show a pending `SAVE_CONFIG`; it only clears an old auto-saved PID |
 | `DD_SET_HOTEND` / the panel's Hotends card | heater section: `heater_pin`, `sensor_type`, `sensor_pin`, `min_temp`, `max_temp`, `max_power`, `min_extrude_temp`, `control`, `pid_Kp/Ki/Kd`, `nozzle_diameter`, `filament_diameter`. `[heater_fan <fan>]`: `pin`, `max_power`, `heater_temp`. `[dd_tool Tn]`: `heater`, `fan`, `dock_sensor_pin`, pressure advance, retraction, `standby_temp` |
 | `DD_SET_CONFIG` / the panel's Settings card | `[dragons_den]` (dock sensor pins: `[dd_tool Tn]`) |
 | any change of the active tool, the T0 reference | the `#~#` block |
@@ -657,7 +658,9 @@ Shown while Klipper's manual probe is active (`DD_PAPER_TEST`, sexball Z). It sh
 
 ![Hotends card](images/card-hotends.png)
 
-- **Table:** one row per hotend (with its color dot) with its heater, live temperature / target, heater fan and fan speed. The inputs change the hotend's `heater` and `fan` mapping; **Save** sends `DD_SET_HOTEND TOOL=n HEATER=.. FAN=..`.
+- **Table:** one row per hotend (with its color dot) with its heater, live temperature / target, heater fan and fan speed.
+- **Set temp:** a target (type it or pick a preset), **Set** and **Off** per hotend: `DD_SET_TEMP TOOL=n TEMP=t`, which changes only that hotend's heater.
+- **Configure heater / fan:** the inputs change the hotend's `heater` and `fan` mapping; **Save** sends `DD_SET_HOTEND TOOL=n HEATER=.. FAN=..`.
 - **Override alert:** a red alert lists `dragonsnest.cfg` values that `printer.cfg` or its `SAVE_CONFIG` block override:
 
 ![Override alert](images/card-conflicts.png)
@@ -744,12 +747,13 @@ The **gear** in the top bar opens the Settings drawer. Its tabs:
 - **Dock entry point:** X, Y (and Z on a floating gantry). **Save dock** sends `DD_SET_DOCK` (front-zone checked); **Calibrate** runs the wizard for this dock.
 - **Offset from T0:** X, Y, Z. **Save offset** sends `DD_SET_OFFSET`; **Calibrate** runs the offset wizard. T0 is the reference and has none.
 - **Heater & thermistor:** heater pin, `sensor_type`, `sensor_pin`, max power, max temp, `min_extrude_temp`.
-- **PID:** `Kp`, `Ki`, `Kd`, or **PID Tune** at a target temperature (`DD_PID_CALIBRATE`, result saved to the heater section).
+- **Temperature:** live temperature / target, a target field with presets, **Set Temp** and **Off** for this hotend only (`DD_SET_TEMP`).
+- **PID Calibration:** `pid_Kp`, `pid_Ki`, `pid_Kd`; **Run PID Tune** at a target temperature (default 200 °C, `DD_PID_TUNE`, result saved to the heater section) with a live status; **Save PID to dragonsnest.cfg** for values entered by hand. See [PID tuning](#hotend-temperatures-and-pid-tuning).
 - **Hotend fan:** fan pin, `heater_temp`, max power.
 - **Tool:** pressure advance, smooth time, dock sensor pin.
 - **Save hotend to dragonsnest.cfg** sends only the hardware fields you changed (`DD_SET_HOTEND`). **Reset** reloads them.
 
-![Settings: hotend T1](images/settings-hotend.png)
+![Settings: hotend T1, its PID tune running](images/settings-hotend.png)
 
 ### Sidebar entry missing
 
@@ -766,6 +770,40 @@ It checks every step and prints a fix for each `FAIL`.
 Then reload Mainsail with Ctrl+Shift+R.
 
 Fluidd has no sidebar extension mechanism. Open the panel URL directly, or use the wizards through Klipper's action prompts.
+
+## Hotend temperatures and PID tuning
+
+Every hotend has its own heater (`[extruder]` for T0, `[extruder1]`..`[extruderN]`), and each can be set on its own.
+
+**Setting a temperature.** These change only that hotend's heater target; every other hotend keeps its own:
+
+```
+DD_SET_TEMP TOOL=1 TEMP=240          ; T1 to 240 C
+DD_SET_TEMP TOOL=2 TEMP=200 WAIT=1   ; T2 to 200 C, wait until within temp_tolerance
+DD_SET_TEMP TOOL=1 TEMP=0            ; T1 off
+M104 T1 S240                         ; the same from a slicer (M109 waits)
+```
+
+`M104` / `M109` without `T` set the active hotend's heater. In the panel, the Hotends card has a target field (with presets), **Set** and **Off** for every hotend next to its live temperature / target, and each hotend's Settings tab has the same under **Temperature**.
+
+**PID tuning.** `DD_PID_TUNE TOOL=n [TEMP=200] [SAVE=1]`:
+1. runs Klipper's `PID_CALIBRATE HEATER=<that hotend's heater> TARGET=<TEMP>` (default 200 °C). The hotend's `[heater_fan]` switches on by itself once the heater passes its `heater_temp`.
+2. takes `pid_Kp`, `pid_Ki`, `pid_Kd` from the result and, with `SAVE=1` (default), writes `control: pid` and the three values into **that hotend's heater section** in `dragons-den/dragonsnest.cfg`: `[extruder1]` for T1, and so on. No other section changes.
+3. removes the result from `SAVE_CONFIG`, so it isn't also written into `printer.cfg` (which would override `dragonsnest.cfg`).
+4. tells you to `RESTART` Klipper (or `FIRMWARE_RESTART`); Klipper loads PID values at startup.
+
+`SAVE=0` only reports the values (and leaves them for `SAVE_CONFIG`). `DD_PID_CALIBRATE TOOL=n TARGET=t` is the older form of `DD_PID_TUNE ... SAVE=1`.
+
+In the panel, each hotend's Settings tab has a **PID Calibration** section: the target temperature (default 200 °C) and **Run PID Tune**, a live status line while the tune runs (hotend, target and current temperature; the buttons are disabled meanwhile) and the last result, and editable `pid_Kp`, `pid_Ki`, `pid_Kd` fields with **Save PID to dragonsnest.cfg** (`DD_SET_HOTEND TOOL=n CONTROL=pid PID_KP=.. PID_KI=.. PID_KD=..`) for values you enter by hand.
+
+```ini
+# EXAMPLE - what DD_PID_TUNE TOOL=1 writes, in dragons-den/dragonsnest.cfg
+[extruder1]
+control: pid
+pid_Kp: 21.500
+pid_Ki: 1.250
+pid_Kd: 92.400
+```
 
 ## Hotend colors
 
@@ -937,7 +975,9 @@ Every nozzle tests the same bed spot, because the tool's XY offset is applied wh
 | `DD_SAVE_LAYOUT LAYOUT=...` | Save the panel layout (`card:width:height,...`; `LAYOUT=none` resets it); no restart |
 | `DD_QUERY_SENSORS [PROBE=1]` | Print every sensor slot: toolhead, docks, filament sensors, probe, as `Detected` / `Not Detected` / `disabled` / `not configured` |
 | `DD_SET_HOTEND TOOL=n [...]` | Change a hotend and save it to its sections. Parameters: `COLOR` (hex `RRGGBB` without `#`, a name, or `none`), `HEATER`, `FAN`, `DOCK_SENSOR_PIN`, `PRESSURE_ADVANCE`, `PRESSURE_ADVANCE_SMOOTH_TIME`, `RETRACT_LENGTH`, `RETRACT_SPEED`, `UNRETRACT_EXTRA_LENGTH`, `UNRETRACT_SPEED`, `STANDBY_TEMP`, `HEATER_PIN`, `SENSOR_TYPE`, `SENSOR_PIN`, `MIN_TEMP`, `MAX_TEMP`, `MAX_POWER`, `MIN_EXTRUDE_TEMP`, `CONTROL`, `PID_KP`, `PID_KI`, `PID_KD`, `NOZZLE_DIAMETER`, `FILAMENT_DIAMETER`, `FAN_PIN`, `FAN_MAX_POWER`, `FAN_HEATER_TEMP`. Quote values with spaces: `SENSOR_TYPE="Generic 3950"`. `DD_SET_TOOL_PARAMS` is the older name |
-| `DD_PID_CALIBRATE TOOL=n TARGET=t` | `PID_CALIBRATE` the hotend's heater and save the result to its heater section |
+| `DD_SET_TEMP TOOL=n TEMP=t [WAIT=1]` | Set one hotend's heater target (`0` = off); the other hotends keep theirs |
+| `DD_PID_TUNE TOOL=n [TEMP=200] [SAVE=1]` | `PID_CALIBRATE` the hotend's own heater; `SAVE=1` writes `control`/`pid_Kp`/`pid_Ki`/`pid_Kd` into its heater section of `dragonsnest.cfg` (then `RESTART`), `SAVE=0` only reports them |
+| `DD_PID_CALIBRATE TOOL=n TARGET=t` | Older form of `DD_PID_TUNE ... SAVE=1` |
 | `DD_JOG [X=] [Y=] [Z=]` / `DD_JOG_STEP STEP=` | Wizard jogging |
 | `DD_STATUS` | Print docks, offsets, active tool, sensor states, the config file and any overridden values |
 | `DD_ABORT` | Close the running wizard |

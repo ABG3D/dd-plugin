@@ -526,7 +526,7 @@ def test_panel_page_has_all_controls():
         'data-hw="HEATER_PIN"', 'data-hw="SENSOR_TYPE"', 'data-hw="SENSOR_PIN"',
         'data-hw="PID_KP"', 'data-hw="PID_KI"', 'data-hw="PID_KD"',
         'data-hw="FAN_PIN"', 'data-hw="FAN_HEATER_TEMP"',
-        'data-hw="PRESSURE_ADVANCE"', "DD_PID_CALIBRATE TOOL=",
+        'data-hw="PRESSURE_ADVANCE"', "DD_PID_TUNE TOOL=",
         "config_conflicts", "dragons-den/dragonsnest.cfg",
         "heaters=available_heaters", "heater_fan ", "fan_speed",
     ]:
@@ -645,3 +645,23 @@ def test_panel_no_probe_and_homing_settings():
     choices = set(dragons_den.SETTINGS['auto_home_leveling']['choices'])
     assert choices == {'auto', 'none', 'z_tilt', 'quad_gantry_level'}
     assert 'no_probe' in dragons_den.SETTINGS['probe_type']['choices']
+
+
+def test_panel_per_hotend_temperature_and_pid():
+    """Set Temp / Off per hotend (Hotends card and each Tn tab), and the
+    PID Calibration section: Run PID Tune, live status, Save PID."""
+    html = open(os.path.join(ROOT, "moonraker",
+                             "dragons_den_panel.html")).read()
+    for needle in ["'DD_SET_TEMP TOOL=' + i + ' TEMP='", 'hotend-target',
+                   'id="temp-presets"', 'id="hotend-temp-set"',
+                   'id="hotend-temp-off"', 'id="hotend-temp-live"',
+                   "<legend>PID Calibration</legend>",
+                   'id="pid-target" type="number" value="200"',
+                   "Run PID Tune", "'DD_PID_TUNE TOOL='", 'id="pid-status"',
+                   "dd.pid_tuning", "dd.pid_result",
+                   "Save PID to dragonsnest.cfg", "' CONTROL=pid '"]:
+        assert needle in html, needle
+    # the hotend tab's PID fields are what Save PID sends
+    for k in ('PID_KP', 'PID_KI', 'PID_KD'):
+        assert 'data-hw="%s"' % (k,) in html
+    assert "DD_PID_CALIBRATE TOOL=" not in html      # the panel uses DD_PID_TUNE

@@ -9,6 +9,7 @@ Dragons Den swaps **hotends**, not whole toolheads. One extruder stepper stays o
 - **Native wizards:** they run as Klipper action prompts, so they work in Mainsail and Fluidd
 - **Optional sensors:** toolhead and per-dock sensors detect the attached hotend (also when swapped by hand), check every dock and pickup, and pause a print when a hotend is lost
 - **Control panel** in Mainsail's sidebar: a dashboard of movable, resizable cards for tool control, sensors, calibration and the camera view, plus a Settings drawer with per-hotend tabs (heater, fan, PID, dock, offset, color)
+- **Per-hotend temperatures and PID tuning:** set each hotend's heater on its own (`DD_SET_TEMP`, `M104 T<n>`), and PID-tune it with the result saved to its own heater section (`DD_PID_TUNE`)
 - **One config file**, `dragons-den/dragonsnest.cfg`, holds every hotend's hardware and calibration; the plugin writes results there in place
 
 > **Status:** v0.0.1 has been tested against mocked Klipper objects only, not on a printer yet. Run the first tool changes slowly and keep a hand near the power switch.
