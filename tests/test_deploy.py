@@ -269,3 +269,83 @@ def test_documentation_labels_config_as_examples():
                     "Moonraker", "Mainsail panel guide",
                     "Troubleshooting and common errors"):
         assert "## " + heading in text
+
+
+######################################################################
+# Slicer guide: illustrations and macro examples
+######################################################################
+
+def _doc():
+    with open(os.path.join(ROOT, "documentation", "README.md"),
+              encoding='utf-8') as f:
+        return f.read()
+
+
+def test_slicer_illustrations_match_the_docs():
+    """The G-code shown in the slicer pictures is the G-code in the guide"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "slicer_illustrations",
+        os.path.join(ROOT, "scripts", "slicer_illustrations.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    doc = _doc()
+    for text in (mod.PRUSA_START, mod.ORCA_START, mod.END):
+        assert text in doc, text
+    for text in (mod.PRUSA_TOOLCHANGE, mod.ORCA_TOOLCHANGE):
+        for line in text.splitlines():
+            assert line in doc, line
+    for name, *_ in mod.PANELS:
+        assert "images/%s" % (name,) in doc
+        assert os.path.exists(os.path.join(ROOT, "documentation", "images",
+                                           name))
+    # Orca's manual filament change would drop every T command
+    assert "Manual Filament Change off" in doc
+
+
+def _macro(doc, name):
+    start = doc.index("[gcode_macro %s]" % (name,))
+    block = doc[start:doc.index("```", start)]
+    return block.split("gcode:\n", 1)[1]
+
+
+class _Obj(dict):
+    __getattr__ = dict.__getitem__
+
+
+def _render(template, params, homed="xyz", settings=None):
+    jinja2 = pytest.importorskip("jinja2")
+    # Klipper's gcode_macro environment: {% %} statements, { } expressions
+    env = jinja2.Environment('{%', '%}', '{', '}')
+    printer = {
+        'toolhead': _Obj(homed_axes=homed,
+                         position=_Obj(x=150., y=150., z=12.),
+                         axis_maximum=_Obj(x=300., y=300., z=250.)),
+        'dragons_den': _Obj(tool_count=3),
+        'configfile': _Obj(settings=settings or {}),
+    }
+    out = env.from_string(template).render(params=params, printer=printer)
+    return [l.split(';')[0].strip() for l in out.splitlines()
+            if l.split(';')[0].strip() and not l.strip().startswith('#')]
+
+
+def test_print_start_example_renders():
+    lines = _render(_macro(_doc(), "PRINT_START"),
+                    {'TOOL': '1', 'BED': '100', 'EXTRUDER': '250',
+                     'T0_TEMP': '240', 'T1_TEMP': '250', 'T2_TEMP': '20'},
+                    homed="", settings={'quad_gantry_level': {}})
+    assert lines[:2] == ["M140 S100.0", "DD_SET_TEMP TOOL=1 TEMP=250.0"]
+    assert lines.index("G28") < lines.index("QUAD_GANTRY_LEVEL") < \
+        lines.index("G28 Z")
+    assert "DD_SET_TEMP TOOL=0 TEMP=200.0" in lines   # other hotend warm
+    assert "DD_SET_TEMP TOOL=2 TEMP=0" in lines       # never negative
+    assert lines.index("T1") < lines.index("M109 S250.0 T1")
+    assert "G1 X20 Y290.0 Z0.3 F6000" in lines        # purge at the rear
+
+
+def test_print_end_example_renders():
+    lines = _render(_macro(_doc(), "PRINT_END"), {})
+    assert lines[:4] == ["G91", "G1 E-2 F2400", "G90", "G1 Z22.0 F600"]
+    offs = ["DD_SET_TEMP TOOL=%d TEMP=0" % i for i in range(3)]
+    assert lines[4:7] == offs
+    assert lines.index("M140 S0") < lines.index("DD_STOW_HOTEND")

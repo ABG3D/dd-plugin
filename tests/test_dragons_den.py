@@ -2636,3 +2636,66 @@ def test_manual_pid_saved_to_hotend_section(tmp_path):
     assert (e0['pid_kp'], e0['pid_ki'], e0['pid_kd']) == (
         '25.1', '1.3', '101.5')
     assert cfg['extruder1'] == before                # T1 untouched
+
+
+######################################################################
+# DD_STOW_HOTEND / DD_HOTEND_DROPOFF
+######################################################################
+
+@pytest.mark.parametrize('cmd', ["DD_STOW_HOTEND", "DD_HOTEND_DROPOFF"])
+def test_stow_hotend_docks_and_parks(tmp_path, cmd):
+    printer, den = make(tmp_path, tool_count=3)
+    setup_tools(printer, den)                    # T0 attached
+    g, th = printer.gcode, printer.toolhead
+    g.run(cmd)
+    D, T, L = den.dock_speed, den.travel_speed, den.lock_speed
+    assert th.moves == [
+        ((100., 100., 25., 0.), den.z_speed),    # z hop
+        ((100., 80., 25., 0.), T),               # 1. Y to safe_y
+        ((50., 80., 25., 0.), T),                # 2. X to dock_x
+        ((50., 10., 25., 0.), D),                # 2. -Y to the dock entry
+        ((45., 10., 25., 0.), D),                # 4. X -5 into the lock
+        ((45., 10., 25., -3.), L),               # 5. unlock
+        ((45., 80., 25., -3.), D),               # 6. back to safe_y
+        ((45., 80., 25., -2.5), L),              # 7. lock
+        ((150., 150., 25., -2.5), T),            # 8. park at the bed center
+    ]
+    assert_blocking(th)
+    assert den.state.active_tool == -1           # none attached
+    assert den.get_status()['active_tool'] == -1
+    assert reload_state(tmp_path).active_tool == -1
+    assert g.offset_cmds[-1]['MOVE'] == '0'
+    # T0's offset is the 0 reference: nothing to undo
+    assert "parked, no tool attached" in g.info[-1]
+
+
+@pytest.mark.parametrize('cmd', ["DD_STOW_HOTEND", "DD_HOTEND_DROPOFF"])
+def test_stow_hotend_with_nothing_attached(tmp_path, cmd):
+    printer, den = make(tmp_path, tool_count=3)
+    setup_tools(printer, den)
+    printer.gcode.run("DD_SET_ACTIVE_TOOL TOOL=-1")
+    printer.toolhead.moves.clear()
+    printer.gcode.run(cmd)                       # no error
+    assert printer.gcode.info[-1] == ("Dragons Den: No hotend currently"
+                                      " attached to stow")
+    assert printer.toolhead.moves == []
+
+
+def test_stow_hotend_auto_homes_first(tmp_path):
+    printer, den, leveled = unhomed_tools(tmp_path, ('quad_gantry_level',))
+    printer.gcode.run("DD_STOW_HOTEND")
+    seq = [x for x in printer.gcode.scripts
+           if x.startswith(("G28", "QUAD_GANTRY"))]
+    assert seq == ["G28", "QUAD_GANTRY_LEVEL", "G28 Z"]
+    assert den.state.active_tool == -1
+    assert printer.toolhead.moves[-1][0][:2] == (150., 150.)
+
+
+def test_stow_hotend_undoes_the_offset(tmp_path):
+    printer, den = make(tmp_path, tool_count=3)
+    setup_tools(printer, den)
+    printer.gcode.run("T1")
+    printer.gcode.run("DD_STOW_HOTEND")
+    assert printer.gcode.offset_cmds[-1] == {
+        'X_ADJUST': '-1.000000', 'Y_ADJUST': '0.500000',
+        'Z_ADJUST': '-0.200000', 'MOVE': '0', 'MOVE_SPEED': '15.000'}

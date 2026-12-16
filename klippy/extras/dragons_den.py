@@ -622,6 +622,10 @@ class DragonsDen:
              "Dock the active tool and pick up TOOL (-1 parks only)"),
             ('DD_CHANGE_TOOL', self.cmd_DD_SELECT_TOOL,
              "Alias of DD_SELECT_TOOL"),
+            ('DD_STOW_HOTEND', self.cmd_DD_STOW_HOTEND,
+             "Dock the attached hotend and park, without picking one up"),
+            ('DD_HOTEND_DROPOFF', self.cmd_DD_STOW_HOTEND,
+             "Alias of DD_STOW_HOTEND"),
             ('DD_SET_ACTIVE_TOOL', self.cmd_DD_SET_ACTIVE_TOOL,
              "Tell Dragons Den which tool is attached (no motion)"),
             ('DD_SET_OFFSET', self.cmd_DD_SET_OFFSET,
@@ -2528,6 +2532,17 @@ class DragonsDen:
 
     def cmd_DD_SELECT_TOOL(self, gcmd):
         self.change_tool(gcmd.get_int('TOOL', minval=-1))
+
+    def cmd_DD_STOW_HOTEND(self, gcmd):
+        """Drop off the attached hotend: auto-home (+ leveling) if needed,
+        the docking sequence, park at the bed center; no hotend attached
+        afterwards. Nothing attached: only a message, no error (so
+        PRINT_END can always call it)."""
+        if self.state.active_tool < 0 and not self.detached:
+            gcmd.respond_info("Dragons Den: No hotend currently attached"
+                              " to stow")
+            return
+        self.change_tool(-1)
 
     def cmd_DD_SET_ACTIVE_TOOL(self, gcmd):
         tool = gcmd.get_int('TOOL', minval=-1)

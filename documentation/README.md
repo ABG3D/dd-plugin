@@ -21,6 +21,7 @@ This is the complete guide to the Dragons Den Klipper plugin. The [project READM
 - [Mainsail panel guide](#mainsail-panel-guide)
 - [Hotend colors](#hotend-colors)
 - [Hotend temperatures and PID tuning](#hotend-temperatures-and-pid-tuning)
+- [Slicer configuration (OrcaSlicer and PrusaSlicer)](#slicer-configuration-orcaslicer-and-prusaslicer)
 - [First-run calibration](#first-run-calibration)
 - [Configuration reference](#configuration-reference)
 - [G-code commands](#g-code-commands)
@@ -241,7 +242,7 @@ Before any motion the plugin checks that both docks are calibrated, inside the [
 | 5 | **Unlock:** retract `lock_retract_dist` [3 mm] on the shared extruder | E `-3` |
 | 6 | **Pull back** straight `+Y` | `Y = safe_y` |
 | 7 | **Lock the extruder:** extrude `lock_engage_dist` [0.5 mm] | E `+0.5` |
-| 8 | Next hotend chosen: undock it. None (`DD_SELECT_TOOL TOOL=-1`, `DD_TEST_DOCK`): park at the bed center | `X_center`, `Y_center` |
+| 8 | Next hotend chosen: undock it. None (`DD_STOW_HOTEND`, `DD_SELECT_TOOL TOOL=-1`, `DD_TEST_DOCK`): park at the bed center | `X_center`, `Y_center` |
 
 **Undocking / pick-up** of the next hotend `Tj`:
 
@@ -262,7 +263,7 @@ The toolhead crosses the printer in X only along `safe_y`, and moves toward and 
 
 **Where the toolhead ends up.**
 - **A swap to a hotend** (`T0`..`Tn`, `DD_SELECT_TOOL` / `DD_CHANGE_TOOL TOOL=n`): the position at the start of the swap (`saved_x`, `saved_y`, `saved_z`) is recorded, and after step 8 the toolhead goes back there with the new hotend's offsets applied, so the **new nozzle is where the old one was**. It moves X/Y at the lifted Z (via `safe_y`, X along it, a target in front of it reached with a last straight Y move), then Z down last. Printing or not, the next G-code continues from there.
-- **No hotend picked up** (`DD_SELECT_TOOL TOOL=-1`, `DD_TEST_DOCK`), or a swap that had to [home first](#automatic-homing-and-leveling) (there is no position from before it): park at the **bed center** (`X_center`, `Y_center`).
+- **No hotend picked up** (`DD_STOW_HOTEND`, `DD_SELECT_TOOL TOOL=-1`, `DD_TEST_DOCK`), or a swap that had to [home first](#automatic-homing-and-leveling) (there is no position from before it): park at the **bed center** (`X_center`, `Y_center`).
 
 Then the G-code state is restored, and the plugin waits for the new hotend's heater if it was heating. With sensors, the toolhead must read empty and the dock seated after docking, and the reverse after undocking; otherwise the change stops with an error.
 
@@ -670,7 +671,7 @@ Shown while Klipper's manual probe is active (`DD_PAPER_TEST`, sexball Z). It sh
 ![Tool Control card](images/card-tools.png)
 
 - **Tool buttons:** `● T0`..`● Tn` change tool; the active one is highlighted.
-- **Dock Active Tool** parks the hotend (`DD_SELECT_TOOL TOOL=-1`). **Home All** runs `G28`; **Report Status** runs `DD_STATUS`.
+- **Stow Active Hotend** docks the attached hotend and parks at the bed center (`DD_STOW_HOTEND`); greyed out while no hotend is attached. **Home All** runs `G28`; **Report Status** runs `DD_STATUS`.
 - **Position:** the live toolhead position.
 - **Table:** for each tool, its dock sensor state, dock X, Y and offset X, Y, Z (T0 is the reference). Edit them in Settings → `Tn`.
 - **Attached tool (no motion):** tells the plugin which hotend is attached without moving (`DD_SET_ACTIVE_TOOL`).
@@ -831,6 +832,167 @@ color: 1E88E5
 
 Files from the previous version with `color: "#1e88e5"` still load and are rewritten without the `#` on the next change.
 
+## Slicer configuration (OrcaSlicer and PrusaSlicer)
+
+The slicer sees a Dragons Den printer as one printer with several extruders, `T0`..`Tn`. It only has to:
+- know how many hotends there are,
+- leave the filament alone at a tool change (Dragons Den does its own dock lock moves),
+- send `T<n>` and the hotend temperatures, and call `PRINT_START` / `PRINT_END`.
+
+Nozzle offsets stay at `0` in the slicer: Dragons Den applies each hotend's `offset_x/y/z` itself.
+
+> The pictures below are **illustrations** of the settings pages, with the fields to set marked; they are not screenshots of the slicers. Setting names are from the OrcaSlicer wiki and PrusaSlicer's documentation and can differ slightly between versions.
+
+### Single Extruder Multi Material or multi-tool
+
+All hotends share one extruder stepper, so the profiles below use **Single Extruder Multi Material** (SEMM): one extruder, several filaments. That mode was made for single-nozzle multi-material printers, which unload the filament from the nozzle and load the next one at a change (ramming, cooling moves, parking). Dragons Den changes the whole hotend instead, so **all of those filament moves must be off**:
+
+- ramming off, number of cooling moves `0`, cooling tube position / length, filament parking position and extra loading distance `0`,
+- in OrcaSlicer, **Manual Filament Change off**: with it on, Orca leaves out every `T` command and the hotends would never change,
+- one nozzle diameter for all hotends (the SEMM profile has one).
+
+**Check the first sliced file** before printing: in the G-code viewer, around each `T<n>` there should be only your tool change G-code, with no long extrusions or retractions of the filament. If your slicer version still adds unload / load moves, use a normal **multi-tool** profile instead: Single Extruder Multi Material off, one extruder per hotend with the same settings, extruder offsets `0`, and "Retraction when tool is disabled" (PrusaSlicer) set small. Klipper toolchanger projects such as StealthChanger use that kind of profile. The custom G-code below is the same for both.
+
+A **wipe / prime tower** is optional. Dragons Den preheats the next hotend while it is still docked and waits for it after the change, so many prints don't need one. Use it if the new nozzle needs priming after sitting in its dock; leave ramming off either way.
+
+### PrusaSlicer
+
+![PrusaSlicer printer, print and filament settings](images/slicer-prusa-printer.png)
+
+1. **Printer Settings › General › Capabilities:** Extruders = the number of hotends (`tool_count`); **Single Extruder Multi Material** on.
+2. **Printer Settings › Single extruder MM setup:** cooling tube position / length, filament parking position and extra loading distance `0`; high extruder current off.
+3. **Print Settings › Multiple Extruders › Wipe tower:** off, or on only to prime.
+4. **Filament Settings › Advanced**, for every filament: number of cooling moves `0`, ramming disabled.
+
+![PrusaSlicer custom G-code](images/slicer-prusa-gcode.png)
+
+**Printer Settings › Custom G-code** (each field on one line as shown; PrusaSlicer accepts `{...}` and `[...]` placeholders):
+
+```
+; EXAMPLE - Start G-code: first hotend and every hotend's first-layer temperature
+PRINT_START TOOL={initial_tool} BED={first_layer_bed_temperature[initial_tool]} EXTRUDER={first_layer_temperature[initial_tool]} T0_TEMP={first_layer_temperature[0]} T1_TEMP={first_layer_temperature[1]} T2_TEMP={first_layer_temperature[2]}
+```
+
+```
+; EXAMPLE - End G-code
+PRINT_END ; heaters off, DD_STOW_HOTEND, park
+```
+
+```
+; EXAMPLE - Tool change G-code
+M104 S{temperature[next_extruder]} T{next_extruder} ; heat the next hotend
+T{next_extruder} ; Dragons Den tool change
+```
+
+Use one `T<n>_TEMP` per hotend: with two hotends, leave out `T2_TEMP` (an index the profile doesn't have is an error).
+
+### OrcaSlicer
+
+![OrcaSlicer printer, process and filament settings](images/slicer-orca-printer.png)
+
+1. **Printer settings › Multimaterial › Multimaterial setup:** Extruders = the number of hotends; **Single Extruder Multi Material** on; **Manual Filament Change off**.
+2. **Printer settings › Multimaterial › Single extruder multi-material parameters:** cooling tube position / length, filament parking position and extra loading distance `0`.
+3. **Process › Multimaterial › Prime tower:** off, or on only to prime (the group appears once the plate uses more than one filament).
+4. **Filament › Multimaterial**, for every filament: number of cooling moves `0`, filament ramming off.
+
+![OrcaSlicer machine G-code](images/slicer-orca-gcode.png)
+
+**Printer settings › Machine G-code:**
+
+```
+; EXAMPLE - Machine start G-code
+PRINT_START TOOL=[initial_tool] BED=[bed_temperature_initial_layer_single] EXTRUDER=[nozzle_temperature_initial_layer[initial_tool]] T0_TEMP=[nozzle_temperature_initial_layer[0]] T1_TEMP=[nozzle_temperature_initial_layer[1]] T2_TEMP=[nozzle_temperature_initial_layer[2]]
+```
+
+```
+; EXAMPLE - Machine end G-code
+PRINT_END ; heaters off, DD_STOW_HOTEND, park
+```
+
+```
+; EXAMPLE - Change filament G-code
+M104 S[nozzle_temperature[next_extruder]] T[next_extruder] ; heat the next hotend
+T[next_extruder] ; Dragons Den tool change
+```
+
+In Orca, `initial_tool` / `initial_extruder` and `next_extruder` are filament indexes; with one filament per hotend they are the hotend numbers. Orca's G-code editor lists the placeholders your version has.
+
+**About `T` twice:** a slicer may also write its own `T<n>` next to yours. That is harmless: a `T` to the hotend that is already attached does nothing (`T1 already active`).
+
+### `PRINT_START` and `PRINT_END` macros
+
+Put these in `printer.cfg` (or a file it includes). **They are examples:** change the temperatures, the purge line and the leveling to suit your printer.
+
+```ini
+# EXAMPLE - PRINT_START for Dragons Den
+[gcode_macro PRINT_START]
+description: Heat, home, level, pick up the first hotend, purge
+gcode:
+  {% set tool = params.TOOL|default(0)|int %}
+  {% set bed = params.BED|default(60)|float %}
+  {% set hotend = params.EXTRUDER|default(220)|float %}
+  {% set chamber = params.CHAMBER|default(0)|float %}
+  {% set dd = printer.dragons_den %}
+  M140 S{bed}                                  ; bed heating
+  DD_SET_TEMP TOOL={tool} TEMP={hotend}        ; first hotend heating, in its dock
+  {% if 'xyz' not in printer.toolhead.homed_axes %}
+    G28
+  {% endif %}
+  M190 S{bed}
+  {% if chamber > 0 and printer['temperature_sensor chamber'] is defined %}
+    TEMPERATURE_WAIT SENSOR="temperature_sensor chamber" MINIMUM={chamber}
+  {% endif %}
+  {% if printer.configfile.settings.quad_gantry_level is defined %}
+    QUAD_GANTRY_LEVEL
+    G28 Z
+  {% elif printer.configfile.settings.z_tilt is defined %}
+    Z_TILT_ADJUST
+    G28 Z
+  {% endif %}
+  # Optional: warm the other hotends used in this print (T<n>_TEMP from
+  # the slicer) to 40 C below their print temperature. Delete to keep them cold.
+  {% for i in range(dd.tool_count) %}
+    {% set t = params['T%d_TEMP' % i]|default(0)|float %}
+    {% if i != tool and t > 0 %}
+      DD_SET_TEMP TOOL={i} TEMP={[t - 40, 0]|max}
+    {% endif %}
+  {% endfor %}
+  T{tool}                                      ; pick up the first hotend
+  M109 S{hotend} T{tool}                       ; and wait for its heater
+  # Purge line along the rear edge, away from the front dock bar
+  {% set y = printer.toolhead.axis_maximum.y - 10 %}
+  G90
+  G92 E0
+  G1 X20 Y{y} Z0.3 F6000
+  G1 X120 Y{y} E15 F1500
+  G92 E0
+```
+
+```ini
+# EXAMPLE - PRINT_END for Dragons Den
+[gcode_macro PRINT_END]
+description: Retract, lift, heaters off, stow the hotend
+gcode:
+  {% set th = printer.toolhead %}
+  {% set z = [th.position.z + 10, th.axis_maximum.z]|min %}
+  G91
+  G1 E-2 F2400                                 ; retract (shared extruder)
+  G90
+  G1 Z{z} F600                                 ; lift, inside the Z travel
+  {% for i in range(printer.dragons_den.tool_count) %}
+    DD_SET_TEMP TOOL={i} TEMP=0                ; every hotend's heater off
+  {% endfor %}
+  M140 S0                                      ; bed off
+  DD_STOW_HOTEND                               ; dock the hotend, park at the bed center
+  M107                                         ; part fan off
+```
+
+Notes:
+- `PRINT_END` turns the heaters off right before `DD_STOW_HOTEND`: the hotend is still hot, so its dock lock moves run as normal extruder moves (below `min_extrude_temp` they would need `FORCE_MOVE`).
+- `DD_STOW_HOTEND` docks the hotend with the normal [docking sequence](#tool-change-sequence) and parks at the bed center. With nothing attached it only prints a message, so `PRINT_END` can always call it.
+- `T{tool}` homes first if the printer isn't homed ([automatic homing](#automatic-homing-and-leveling)); the explicit `G28` above just does it earlier.
+- The purge line is at the rear (`axis_maximum.y - 10`), away from the docks at the front. Keep it out of the front dock zone.
+
 ## First-run calibration
 
 Home and test basic motion before you start. Calibrate docks first, then offsets.
@@ -962,6 +1124,7 @@ Every nozzle tests the same bed spot, because the tool's XY offset is applied wh
 | Command | Description |
 |---|---|
 | `T0`..`Tn` | Change tool |
+| `DD_STOW_HOTEND` / `DD_HOTEND_DROPOFF` | Drop off the attached hotend without picking another up: homes (and levels) first if needed, runs the docking sequence, parks at the bed center; afterwards no hotend is attached (`active_tool` -1). With nothing attached it only reports `No hotend currently attached to stow` |
 | `DD_SELECT_TOOL TOOL=n` / `DD_CHANGE_TOOL TOOL=n` | Change tool and return to where the change started; `TOOL=-1` docks the active tool and parks at the bed center |
 | `DD_SET_ACTIVE_TOOL TOOL=n` | Tell the plugin which tool is attached (no motion; `-1` = none); also clears a detached-tool error |
 | `DD_SET_OFFSET TOOL=n [X=] [Y=] [Z=]` | Set an offset by hand |
@@ -1118,7 +1281,8 @@ moonraker/dragons_den_camera.html      Standalone camera page: live feed, crossh
 mainsail/navi.json, mainsail/custom.css  Mainsail sidebar entry and its styling
 scripts/theme_install.py               Merges the sidebar entry into <config>/.theme/
 scripts/check_deploy.py                Deployment check (install.sh -v)
-scripts/doc_screenshots.py             Renders documentation/images/
+scripts/doc_screenshots.py             Renders documentation/images/ (panel)
+scripts/slicer_illustrations.py        Renders the slicer setup illustrations
 install.sh                             Installer
 documentation/                         This guide and its screenshots
 tests/                                 pytest suite with Klipper mocks

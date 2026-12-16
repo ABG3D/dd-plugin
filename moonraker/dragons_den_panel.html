@@ -465,7 +465,7 @@
       </div>
       <div class="row" id="tool-buttons"></div>
       <div class="row">
-        <button class="v-btn" data-gcode="DD_SELECT_TOOL TOOL=-1"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Dock Active Tool</button>
+        <button class="v-btn bg-warning" id="stow-btn" data-gcode="DD_STOW_HOTEND" title="Dock the attached hotend and park at the bed center"><svg class="dd-icon"><use href="#dd-nozzle"/></svg>Stow Active Hotend</button>
         <button class="v-btn" data-gcode="G28">Home All</button>
         <button class="v-btn" data-gcode="DD_STATUS">Report Status</button>
       </div>
@@ -935,6 +935,9 @@
     const p = th.position || [];
     $('position').textContent = 'Position: X ' + fmt(p[0]) + '  Y ' + fmt(p[1]) + '  Z ' + fmt(p[2]);
     $('restart-banner').classList.toggle('hidden', !dd.restart_pending);
+    // Stow needs an attached hotend
+    $('stow-btn').disabled = active < 0;
+    $('stow-btn').title = active < 0 ? 'No hotend attached' : 'Dock T' + active + ' and park at the bed center';
     $('probe-type').textContent = dd.probe_type;
     $('nest-file').textContent = 'File: ' + dd.nest_file;
     const s = dd.settings || {};
