@@ -27,7 +27,7 @@ The extruder stays on the toolhead; the hotend is what docks. For each dock the 
 
 A change from `T0` to `T1` (every step finishes, `wait_moves()`, before the next starts):
 
-1. **Prepare.** If the printer isn't homed: `G28`, then `Z_TILT_ADJUST` or `QUAD_GANTRY_LEVEL` if configured, and `G28 Z`. Then `SAVE_GCODE_STATE` and a Z hop of `z_hop` (default 5 mm). If the two hotends have different heaters, `T1` starts heating while still docked.
+1. **Prepare.** If the printer isn't homed: `G28`, then `Z_TILT_ADJUST` or `QUAD_GANTRY_LEVEL` if configured, and `G28 Z`. Then `SAVE_GCODE_STATE`, the G-code offset to `0, 0, 0` (it stays there for the whole dock and undock), and a Z hop of `z_hop` (default 5 mm). If the two hotends have different heaters, `T1` starts heating while still docked.
 2. **Dock T0** (drop-off):
    1. Move Y to `safe_y` (behind the docks).
    2. Align X to `dock_x` (and Z to `dock_z` on a floating gantry) at `safe_y`, then move `-Y` to the dock entry `dock_y`.
@@ -44,7 +44,7 @@ A change from `T0` to `T1` (every step finishes, `wait_moves()`, before the next
    5. Slide X back +5 mm to `dock_x`.
    6. Pull straight back `+Y` to `safe_y`.
    7. Extrude `lock_engage_dist` (0.5 mm): lock the hotend onto the toolhead.
-4. **Finish.** Apply T1's offsets, pressure advance and retraction, then return to the position saved at the start of the swap (X/Y via `safe_y`, then Z), so T1's nozzle is where T0's was. A park-only change (`TOOL=-1`) or a swap that had to home first parks at the bed center. `RESTORE_GCODE_STATE`, then wait for T1's heater if it was heating.
+4. **Finish.** Only now, with T1 undocked and locked at `safe_y`, set T1's offsets (`SET_GCODE_OFFSET X= Y= Z=`, absolute), pressure advance and retraction, then return to the position saved at the start of the swap (X/Y via `safe_y`, then Z), so T1's nozzle is where T0's was. A stow (`DD_STOW_HOTEND`), a park-only change (`TOOL=-1`) or a swap that had to home first parks at the bed center, with the offset left at `0, 0, 0`. Then wait for T1's heater if it was heating.
 
 With sensors, each drop-off and pick-up is checked. Offsets come from the calibration wizards or, with `probe_type: no_probe`, from values you enter. See the [tool change sequence](documentation/README.md#tool-change-sequence) for the details.
 

@@ -133,7 +133,7 @@ Klipper stops with a config error that says what to fix in any of these cases:
 
 What the plugin does on every change:
 
-- **Offsets.** Each tool's calibrated XYZ offset, stored in its `[dd_tool Tn]` section, is applied with `SET_GCODE_OFFSET`. The adjustment is relative (`X_ADJUST/Y_ADJUST/Z_ADJUST`), so Z babystepping is kept.
+- **Offsets.** Each tool's XYZ offset, stored in its `[dd_tool Tn]` section, is set as the G-code offset (`SET_GCODE_OFFSET X= Y= Z=`, absolute) once that hotend is attached, and is reset to `0, 0, 0` for every dock and undock ([offset isolation](#offsets-during-docking-always-0-0-0)). A Z babystep made during a print isn't carried to the next hotend: each hotend starts from its own `offset_z`.
 - **Temperature commands.** `M104` / `M109` without `T` set the **active hotend's** heater (`extruder1` while T1 is on), even though `extruder` stays the active motion extruder. `M104 T<n>` sets `T<n>`'s heater (`redirect_temp_commands`).
 - **`min_extrude_temp`.** Extrusion on the shared extruder is checked against the active hotend's heater. T1 can print while T0's heater is off, and a cold T1 can't extrude. Lock and unlock moves are checked against the hotend being locked. If it is cold, they use `FORCE_MOVE`, which needs `enable_force_move: True` under `[force_move]`.
 - **Heater handoff.** This applies when the two hotends use different heaters:
@@ -255,9 +255,26 @@ Before any motion the plugin checks that both docks are calibrated, inside the [
 | 5 | **Slide to the dock unlock:** X back by `abs(dock_x_travel)` [+5 mm] | `dock_x` |
 | 6 | **Pull back** straight `+Y` | `Y = safe_y` |
 | 7 | **Lock the extruder:** extrude `lock_engage_dist` [0.5 mm] to lock the hotend onto the toolhead | E `+0.5` |
-| 8 | **Offsets and return:** apply `Tj`'s offsets (`offset_x/y/z`), pressure advance and retraction, then go back to the position saved before the swap | saved X, Y, Z |
+| 8 | **Offsets and return:** set `Tj`'s offsets (`SET_GCODE_OFFSET X=offset_x Y=offset_y Z=offset_z`, until now `0, 0, 0`), pressure advance and retraction, then go back to the position saved before the swap | saved X, Y, Z |
 
 The toolhead crosses the printer in X only along `safe_y`, and moves toward and away from the docks only in straight Y lines (plus the 5 mm slide inside the dock), so it stays clear of the dock bar and the parked hotends.
+
+### Offsets during docking: always `0, 0, 0`
+
+The nozzle offsets (`offset_x/y/z`) belong to printing with an attached hotend. They never touch the dock positions, `safe_y`, `dock_extra_y`, `dock_x_travel` or calibration results:
+
+- **Before any dock or undock motion** the plugin sets the G-code offset to zero: `SET_GCODE_OFFSET X=0 Y=0 Z=0 MOVE=0`, and waits for it. That happens at the start of every tool change, `DD_STOW_HOTEND` / `DD_HOTEND_DROPOFF` (also with nothing attached), `DD_TEST_DOCK` and the calibration wizards (`DD_CALIBRATE_DOCKS`, `DD_CALIBRATE_OFFSETS`, `DD_PAPER_TEST`).
+- **During docking and undocking** it stays `0, 0, 0`. The dock moves are toolhead moves in machine coordinates and never add an offset, so they are identical whatever offsets the hotends have.
+- **Only after undocking**, with the new hotend locked and back at `safe_y`, its offsets are set: `SET_GCODE_OFFSET X=<offset_x> Y=<offset_y> Z=<offset_z> MOVE=0`. This is absolute, not added to the previous hotend's. Then the toolhead returns to the saved position.
+- **No hotend attached afterwards** (stow, park-only change, test dock): the offset stays `0, 0, 0`.
+
+| Change | Offset sequence |
+|---|---|
+| Nothing attached → `Tj` | `0,0,0` → undock `Tj` → `Tj`'s offsets |
+| `Ti` → `Tj` | `0,0,0` → dock `Ti` → undock `Tj` → `Tj`'s offsets |
+| `DD_STOW_HOTEND` | `0,0,0` → dock `Ti` (if attached) → park, stays `0,0,0` |
+
+When a wizard finishes, the attached hotend's offset is set again. A hotend attached or removed by hand (sensor detection) gets its offset set, or `0, 0, 0`, the same way. Two calibration moves do use a tool's offset: the paper test and the offset wizard's target move. They put each nozzle over the same bed spot to measure it. They are measurement targets, and the stored dock positions and reference never include an offset.
 
 **No Z moves between the two.** In a direct swap the toolhead stays at the lifted Z (the `z_hop` plane) from the start of docking to the end of undocking. On a floating gantry the only Z move between them is from one dock's `dock_z` straight to the next one's.
 

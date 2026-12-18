@@ -23,6 +23,12 @@ Offset convention: a tool's offset is the toolhead position where that tool's
 nozzle reached the reference point minus the position where T0's nozzle did.
 It is applied directly as a G-code offset (SET_GCODE_OFFSET), so T0 is always
 0,0,0.
+
+Offset isolation: the G-code offset is reset to 0,0,0 before any dock, undock,
+stow or calibration motion and stays 0 throughout; the next hotend's offset
+is set (absolute, not adjusted) only once it is undocked, locked and back at
+safe_y. Dock coordinates, safe_y, dock_extra_y and dock_x_travel never involve
+the offsets (the dock moves are toolhead moves in machine coordinates).
 """
 import configparser
 import hashlib
@@ -940,17 +946,13 @@ class DragonsDen:
             logging.exception("dragons_den: sensor handling failed")
 
     def _adopt_tool(self, tool, message):
-        """Record a tool attached or removed by hand and move the G-code
-        offset from the old tool's offset to the new one's (no motion)."""
-        old = self.state.offset(self.state.active_tool)
-        new = self.state.offset(tool)
+        """Record a tool attached or removed by hand and set the G-code
+        offset to the new one's (0,0,0 for none; no motion)."""
         self.state.active_tool = tool
         self._save()
-        delta = [n - o for n, o in zip(new, old)]
-        if any(delta):
-            self.gcode.run_script(
-                "SET_GCODE_OFFSET X_ADJUST=%.6f Y_ADJUST=%.6f Z_ADJUST=%.6f"
-                " MOVE=0" % tuple(delta))
+        off = self.state.offset(tool) if tool >= 0 else [0., 0., 0.]
+        self.gcode.run_script("SET_GCODE_OFFSET X=%.6f Y=%.6f Z=%.6f MOVE=0"
+                              % tuple(off))
         if tool >= 0:
             self._apply_tool_tuning(tool, run=self.gcode.run_script)
         self._respond(message)
@@ -1225,6 +1227,22 @@ class DragonsDen:
             raise self._error("homing did not home %s"
                               % (''.join(missing).upper(),))
         return True
+
+    def _reset_offsets(self):
+        """G-code offset to 0,0,0 (no move): dock, undock and calibration
+        moves happen with machine coordinates = G-code coordinates"""
+        self._run("SET_GCODE_OFFSET X=0.000000 Y=0.000000 Z=0.000000 MOVE=0")
+        self.toolhead.wait_moves()
+
+    def _apply_tool_offsets(self, tool):
+        """The attached hotend's offset_x/y/z as the G-code offset
+        (absolute, no move); no hotend: 0,0,0"""
+        if tool is None or tool < 0:
+            self._reset_offsets()
+            return
+        self._run("SET_GCODE_OFFSET X=%.6f Y=%.6f Z=%.6f MOVE=0"
+                  % tuple(self.state.offset(tool)))
+        self.toolhead.wait_moves()
 
     def _bed_center(self):
         status = self._toolhead_status()
@@ -2345,6 +2363,8 @@ class DragonsDen:
         th = self.toolhead
         self._ensure_shared_extruder()
         self._run("SAVE_GCODE_STATE NAME=%s" % (TOOLCHANGE_STATE,))
+        # Offsets 0,0,0 for the whole dock / undock
+        self._reset_offsets()
         wait_temp = self._heater_handoff_start(current, target)
         th.wait_moves()
         # Where the swap started: the new nozzle returns here at the end
@@ -2374,6 +2394,12 @@ class DragonsDen:
         old = self.state.offset(current)
         new = self.state.offset(target)
         delta = [n - o for n, o in zip(new, old)]
+        # RESTORE_GCODE_STATE brings back the G-code offset saved before
+        # the change: restore first, then set the offset that belongs
+        self._run("RESTORE_GCODE_STATE NAME=%s MOVE=0" % (TOOLCHANGE_STATE,))
+        # Only now, undocked, locked and at safe_y: the new hotend's offset
+        # (nothing attached: stays 0,0,0)
+        self._apply_tool_offsets(target)
         if target >= 0 and not homed_now:
             # Back to the saved position with the new hotend's offsets
             # applied: the new nozzle is where the old one was (XY at
@@ -2387,10 +2413,6 @@ class DragonsDen:
         else:
             # nothing attached, or no position from before the swap
             self._park_center()
-        self._run("RESTORE_GCODE_STATE NAME=%s MOVE=0" % (TOOLCHANGE_STATE,))
-        self._run("SET_GCODE_OFFSET X_ADJUST=%.6f Y_ADJUST=%.6f Z_ADJUST=%.6f"
-                  " MOVE=0 MOVE_SPEED=%.3f"
-                  % (delta[0], delta[1], delta[2], self.z_speed))
         th.wait_moves()
         if target >= 0:
             self._apply_tool_tuning(target)
@@ -2482,8 +2504,12 @@ class DragonsDen:
             render()
 
     def _end_wizard(self, message=None):
+        kind = (self._wizard or {}).get('kind')
         self._wizard = None
         self._close_prompt()
+        # Calibration ran at 0,0,0: the attached hotend's offset again
+        if kind in ('docks', 'offsets', 'paper'):
+            self._apply_tool_offsets(self.state.active_tool)
         if message:
             self._respond(message)
         # Tools may have been swapped by hand during the wizard
@@ -2539,10 +2565,12 @@ class DragonsDen:
         afterwards. Nothing attached: only a message, no error (so
         PRINT_END can always call it)."""
         if self.state.active_tool < 0 and not self.detached:
+            # Offsets always end at 0,0,0, also with nothing to dock
+            self._reset_offsets()
             gcmd.respond_info("Dragons Den: No hotend currently attached"
                               " to stow")
             return
-        self.change_tool(-1)
+        self.change_tool(-1)        # resets the offsets before docking
 
     def cmd_DD_SET_ACTIVE_TOOL(self, gcmd):
         tool = gcmd.get_int('TOOL', minval=-1)
@@ -2693,6 +2721,7 @@ class DragonsDen:
     def cmd_DD_CALIBRATE_DOCKS(self, gcmd):
         start = gcmd.get_int('TOOL', 0, minval=0, maxval=self.tool_count - 1)
         single = gcmd.get_int('SINGLE', 0, minval=0, maxval=1) == 1
+        self._reset_offsets()               # 0,0,0 while calibrating
         self._wizard = {'kind': 'docks', 'step': 'position', 'tool': start,
                         'verified': False, 'single': single}
         self._render()
@@ -2871,6 +2900,7 @@ class DragonsDen:
             raise gcmd.error("Dragons Den: manual_probe is unavailable")
         tool = gcmd.get_int('TOOL', None, minval=-1,
                             maxval=self.tool_count - 1)
+        self._reset_offsets()               # 0,0,0 while calibrating
         self._wizard = {'kind': 'offsets', 'step': None, 'queue': [],
                         'tool': None, 'results': {}}
         if tool is None:
@@ -3116,11 +3146,7 @@ class DragonsDen:
         self._respond("T%d offset %s" % (tool, _xyz(offset)))
 
     def _offsets_finish(self):
-        cur = self.state.active_tool
-        if cur >= 0:
-            off = self.state.offset(cur)
-            self._run("SET_GCODE_OFFSET X=%.6f Y=%.6f Z=%.6f MOVE=0"
-                      % tuple(off))
+        self._apply_tool_offsets(self.state.active_tool)
         self._wizard['step'] = 'done'
         self._wizard['tool'] = None
         self._render()
@@ -3136,6 +3162,7 @@ class DragonsDen:
             raise gcmd.error("Dragons Den: no tool is attached")
         self._require_dock(tool)
         self._ensure_homed("xyz" if self.floating else "xy")
+        self._reset_offsets()               # 0,0,0 while docking
         return_z = None
         if 'z' in self._homed_axes():
             self._lift(self.z_hop)
@@ -3151,9 +3178,7 @@ class DragonsDen:
         self.state.active_tool = -1
         self._save()
         self._park_center(self.verify_speed)
-        off = self.state.offset(tool)
-        self._run("SET_GCODE_OFFSET X_ADJUST=%.6f Y_ADJUST=%.6f"
-                  " Z_ADJUST=%.6f MOVE=0" % tuple(-o for o in off))
+        # nothing attached: the offsets stay 0,0,0
         self._respond("T%d slowly docked; no tool attached" % (tool,))
 
     def _paper_point(self):
@@ -3181,7 +3206,10 @@ class DragonsDen:
                 raise gcmd.error("Dragons Den: attach T%d first (or calibrate"
                                  " its dock)" % (tool,))
             self.change_tool(tool)
+        self._reset_offsets()               # 0,0,0 while measuring
         point = self._paper_point()
+        # each nozzle tests the same bed spot: the target shifts by the
+        # tool's offset (a measurement target, not a dock coordinate)
         off = self.state.offset(tool)
         self._safe_travel(point[0] + off[0], point[1] + off[1],
                           self.probe_start_z + off[2])
@@ -3206,11 +3234,8 @@ class DragonsDen:
         else:
             off = self.state.offset(tool)
             new_z = z - self.state.paper_ref_z
-            dz = new_z - off[2]
             off[2] = new_z
             self.state.offsets[tool] = off
-            if self.state.active_tool == tool:
-                self._run("SET_GCODE_OFFSET Z_ADJUST=%.6f MOVE=0" % (dz,))
             msg = "T%d Z offset %.3f saved" % (tool, new_z)
         self._save()
         self._lift(self.z_hop)

@@ -466,19 +466,17 @@ def test_tool_change_fixed_gantry(tmp_path):
     assert_blocking(th)
     assert g.scripts[-3] == ("RESTORE_GCODE_STATE"
                              " NAME=_dragons_den_toolchange MOVE=0")
-    # already there: the offset applies without moving
-    assert g.scripts[-2] == ("SET_GCODE_OFFSET X_ADJUST=1.000000"
-                             " Y_ADJUST=-0.500000 Z_ADJUST=0.200000 MOVE=0"
-                             " MOVE_SPEED=15.000")
+    # T1's offset, set absolute, without moving
+    assert g.scripts[-2] == ("SET_GCODE_OFFSET X=1.000000 Y=-0.500000"
+                             " Z=0.200000 MOVE=0")
     assert g.scripts[-1].startswith(
         "SET_PRESSURE_ADVANCE EXTRUDER=extruder")
     assert den.state.active_tool == 1
     assert reload_state(tmp_path).active_tool == 1
-    # T1 -> T2 applies the offset difference
+    # T1 -> T2: T2's own offset, absolute (not added to T1's)
     g.run("T2")
-    assert g.scripts[-2].startswith(
-        "SET_GCODE_OFFSET X_ADJUST=-1.300000 Y_ADJUST=0.900000"
-        " Z_ADJUST=-0.300000")
+    assert g.scripts[-2] == ("SET_GCODE_OFFSET X=-0.300000 Y=0.400000"
+                             " Z=-0.100000 MOVE=0")
     assert den.state.active_tool == 2
 
 
@@ -492,12 +490,14 @@ def test_tool_change_returns_to_saved_position(tmp_path):
     g, th = printer.gcode, printer.toolhead
     th.manual_move([180., 140., 12.], 100.)
     th.moves.clear()
+    th.events.clear()
     g.run("T1")
     assert th.moves[-3][0][:3] == (120., 80., 17.)     # locked, at safe_y
     assert th.moves[-2][0][:3] == (181., 139.5, 17.)   # XY at safe Z
     assert th.moves[-1][0][:3] == (181., 139.5, 12.2)  # then Z
     assert_blocking(th)
-    assert g.scripts[-2].endswith("MOVE=0 MOVE_SPEED=15.000")
+    assert g.offset_cmds[-1] == {'X': '1.000000', 'Y': '-0.500000',
+                                 'Z': '0.200000', 'MOVE': '0'}
 
 
 def test_no_z_move_between_dock_and_undock(tmp_path):
@@ -599,7 +599,7 @@ def test_park_and_pickup_from_empty(tmp_path):
     g = printer.gcode
     g.run("DD_SELECT_TOOL TOOL=-1")
     assert den.state.active_tool == -1
-    assert g.scripts[-1].endswith("MOVE=0 MOVE_SPEED=15.000")
+    assert g.offset_cmds[-1] == {'X': '0.000000', 'Y': '0.000000', 'Z': '0.000000', 'MOVE': '0'}   # nothing attached
     printer.toolhead.moves.clear()
     g.run("T1")
     assert den.state.active_tool == 1
@@ -859,14 +859,13 @@ def test_manual_hand_attachment_is_detected(tmp_path):
     assert reload_state(tmp_path).active_tool == 1
     assert den.get_status()['tool_state'] == 'attached'
     assert printer.gcode.offset_cmds[-1] == {
-        'X_ADJUST': '1.000000', 'Y_ADJUST': '-0.500000',
-        'Z_ADJUST': '0.200000', 'MOVE': '0'}
+        'X': '1.000000', 'Y': '-0.500000', 'Z': '0.200000', 'MOVE': '0'}
     assert "Dragons Den: T1 detected on the toolhead" in printer.gcode.info
-    # Removed by hand again (not printing): no tool, offset taken back
+    # Removed by hand again (not printing): no tool, offset back to 0
     seat(buttons, toolhead=False)
     assert den.state.active_tool == -1
     assert den.get_status()['tool_state'] == 'none'
-    assert printer.gcode.offset_cmds[-1]['X_ADJUST'] == '-1.000000'
+    assert printer.gcode.offset_cmds[-1] == ZERO_OFFSET
     assert "Dragons Den: T1 removed from the toolhead" in printer.gcode.info
 
 
@@ -1095,7 +1094,7 @@ def test_manual_tracking_without_dock_sensors(tmp_path):
     # The toolhead sensor alone still confirms removal by hand ...
     seat(buttons, toolhead=False)
     assert den.state.active_tool == -1
-    assert printer.gcode.offset_cmds[-1]['X_ADJUST'] == '-0.500000'
+    assert printer.gcode.offset_cmds[-1] == {'X': '0.000000', 'Y': '0.000000', 'Z': '0.000000', 'MOVE': '0'}
     assert reload_state(tmp_path).active_tool == -1
     # ... and a hand-attached hotend stays unidentified until overridden
     seat(buttons, toolhead=True)
@@ -1362,14 +1361,14 @@ def test_retraction_skipped_without_firmware_retraction(tmp_path):
 def test_offsets_applied_per_hotend_all_tools(tmp_path):
     printer, den = make_shared(tmp_path, setup=hotend_heaters)
     g = printer.gcode
-    applied = [0., 0., 0.]
     for tool in (1, 2, 0):
         g.offset_cmds.clear()
         g.run("T%d" % (tool,))
+        # 0,0,0 for the swap, then the new hotend's offset, absolute
+        assert g.offset_cmds[0] == {'X': '0.000000', 'Y': '0.000000', 'Z': '0.000000', 'MOVE': '0'}
         cmd = g.offset_cmds[-1]
-        applied = [a + float(cmd[k]) for a, k in
-                   zip(applied, ('X_ADJUST', 'Y_ADJUST', 'Z_ADJUST'))]
-        assert applied == approx3(den.state.offset(tool))
+        assert [float(cmd[k]) for k in 'XYZ'] == approx3(
+            den.state.offset(tool))
 
 
 def test_temp_commands_follow_active_hotend(tmp_path):
@@ -2696,6 +2695,123 @@ def test_stow_hotend_undoes_the_offset(tmp_path):
     setup_tools(printer, den)
     printer.gcode.run("T1")
     printer.gcode.run("DD_STOW_HOTEND")
-    assert printer.gcode.offset_cmds[-1] == {
-        'X_ADJUST': '-1.000000', 'Y_ADJUST': '0.500000',
-        'Z_ADJUST': '-0.200000', 'MOVE': '0', 'MOVE_SPEED': '15.000'}
+    # reset before docking, still 0,0,0 at the end
+    assert printer.gcode.offset_cmds[-1] == {'X': '0.000000', 'Y': '0.000000', 'Z': '0.000000', 'MOVE': '0'}
+
+
+######################################################################
+# Offset isolation: 0,0,0 for every dock / undock / stow
+######################################################################
+
+ZERO_OFFSET = {'X': '0.000000', 'Y': '0.000000', 'Z': '0.000000',
+               'MOVE': '0'}
+
+
+def offset_events(th):
+    """(index of the event, params) of every SET_GCODE_OFFSET"""
+    return [(i, e[1]) for i, e in enumerate(th.events) if e[0] == 'offset']
+
+
+def move_indexes(th):
+    return [i for i, e in enumerate(th.events) if e[0] == 'move']
+
+
+def test_swap_resets_offsets_first_and_applies_after_undock(tmp_path):
+    """Case B, Ti -> Tj: 0,0,0 before the first move, through docking and
+    undocking; Tj's offset only after the undock's lock move."""
+    printer, den = make(tmp_path, tool_count=3)
+    setup_tools(printer, den)
+    th = printer.toolhead
+    printer.gcode.run("T1")
+    printer.gcode.run("T2")                      # T1 attached, offset set
+    th.events.clear()
+    th.moves.clear()
+    printer.gcode.run("T0")
+    offs = offset_events(th)
+    moves = move_indexes(th)
+    assert offs[0][1] == ZERO_OFFSET
+    assert offs[0][0] < moves[0]                 # before the z hop
+    # T0's offset (the reference, 0,0,0) set after the undock lock move
+    lock = [i for i in moves if th.events[i][1][:2] == (50., 80.)][-1]
+    assert [o for o in offs if o[0] > offs[0][0]] == [
+        (offs[-1][0], {'X': '0.000000', 'Y': '0.000000', 'Z': '0.000000',
+                       'MOVE': '0'})]
+    assert offs[-1][0] > lock
+    # every dock / undock move happened while the offset was 0,0,0
+    assert all(offs[0][0] < i < offs[-1][0] for i in moves[:-2])
+
+
+def test_fetch_from_empty_resets_then_applies(tmp_path):
+    """Case A, nothing attached -> Tj"""
+    printer, den = make(tmp_path, tool_count=3)
+    setup_tools(printer, den)
+    printer.gcode.run("DD_STOW_HOTEND")
+    th = printer.toolhead
+    th.events.clear()
+    printer.gcode.run("T1")
+    offs = offset_events(th)
+    moves = move_indexes(th)
+    assert offs[0] == (offs[0][0], ZERO_OFFSET) and offs[0][0] < moves[0]
+    assert offs[-1][1] == {'X': '1.000000', 'Y': '-0.500000',
+                           'Z': '0.200000', 'MOVE': '0'}
+    # applied after the undock: locked (+0.5 E) and at safe_y
+    locked = [i for i in moves if th.events[i][1][:2] == (120., 80.)][-1]
+    assert locked < offs[-1][0]
+    # then the return to the saved position, with the offset on
+    assert offs[-1][0] < moves[-1]
+
+
+def test_stow_resets_offsets_attached_or_not(tmp_path):
+    """Case C: always 0,0,0, also with nothing attached"""
+    printer, den = make(tmp_path, tool_count=3)
+    setup_tools(printer, den)
+    printer.gcode.run("T1")
+    th = printer.toolhead
+    th.events.clear()
+    printer.gcode.run("DD_STOW_HOTEND")
+    offs = offset_events(th)
+    assert offs[0][1] == ZERO_OFFSET and offs[0][0] < move_indexes(th)[0]
+    assert offs[-1][1] == ZERO_OFFSET            # left at 0,0,0
+    # nothing attached now: DD_STOW_HOTEND / DD_HOTEND_DROPOFF reset anyway
+    for cmd in ("DD_STOW_HOTEND", "DD_HOTEND_DROPOFF"):
+        printer.gcode.offset_cmds.clear()
+        printer.gcode.run(cmd)
+        assert printer.gcode.offset_cmds == [ZERO_OFFSET]
+
+
+def test_test_dock_and_calibration_reset_offsets(tmp_path):
+    printer, den = make(tmp_path, tool_count=3)
+    setup_tools(printer, den)
+    printer.gcode.run("T1")
+    th = printer.toolhead
+    th.events.clear()
+    printer.gcode.run("DD_TEST_DOCK")
+    offs = offset_events(th)
+    assert offs[0][1] == ZERO_OFFSET and offs[0][0] < move_indexes(th)[0]
+    assert printer.gcode.offset_cmds[-1] == ZERO_OFFSET
+    printer.gcode.offset_cmds.clear()
+    printer.gcode.run("DD_CALIBRATE_DOCKS")
+    assert printer.gcode.offset_cmds == [ZERO_OFFSET]
+    printer.gcode.run("DD_ABORT")
+
+
+@pytest.mark.parametrize('swap', [(0, 1), (1, 2), (-1, 2), (2, -1)])
+def test_dock_moves_independent_of_offsets(tmp_path, swap):
+    """The same dock / undock coordinates whatever offset_x/y/z are"""
+    current, target = swap
+
+    def run(sub, offsets):
+        printer, den = make(tmp_path / sub, tool_count=3)
+        setup_tools(printer, den)
+        den.state.offsets = dict(offsets)
+        printer.gcode.run("DD_SET_ACTIVE_TOOL TOOL=%d" % (current,))
+        printer.toolhead.moves.clear()
+        printer.gcode.run("DD_SELECT_TOOL TOOL=%d" % (target,))
+        return [m[0] for m in printer.toolhead.moves]
+    zero = run("a", {1: [0., 0., 0.], 2: [0., 0., 0.]})
+    big = run("b", {1: [3.5, -2.25, 1.5], 2: [-4., 6., -0.75]})
+    # everything up to the end of the undock (or park) is identical; only
+    # the final return to the print position includes the offset change
+    n = len(zero) - (2 if target >= 0 else 0)
+    assert big[:n] == zero[:n]
+    assert len(big) == len(zero)

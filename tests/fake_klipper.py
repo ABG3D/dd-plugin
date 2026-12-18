@@ -633,6 +633,8 @@ class FakePrinter:
 
         def set_offset(gcmd):
             g.offset_cmds.append(dict(gcmd.params))
+            # in order with the moves: ('offset', params)
+            th.events.append(('offset', dict(gcmd.params)))
 
         def force_move(gcmd):
             self.force_moves.append((gcmd.params['STEPPER'],

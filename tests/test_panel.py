@@ -195,9 +195,8 @@ def test_test_dock_slow_front_plus_y(tmp_path):
         den.lock_speed, den.verify_speed, den.lock_speed, den.verify_speed]
     assert den.state.active_tool == -1
     assert reload_state(tmp_path).active_tool == -1
-    assert g.offset_cmds[-1] == {'X_ADJUST': '-1.000000',
-                                 'Y_ADJUST': '0.500000',
-                                 'Z_ADJUST': '-0.200000', 'MOVE': '0'}
+    # docked at 0,0,0 and nothing attached: stays 0,0,0
+    assert g.offset_cmds[-1] == {'X': '0.000000', 'Y': '0.000000', 'Z': '0.000000', 'MOVE': '0'}
     with pytest.raises(CommandError, match="no tool"):
         g.run("DD_TEST_DOCK")
 
@@ -237,7 +236,9 @@ def test_paper_test(tmp_path):
     assert th.get_position()[:3] == pytest.approx([101., 119.5, 5.2])
     mp.finish([101., 119.5, 0.75])
     assert den.state.offsets[1] == pytest.approx([1., -0.5, 0.45])  # XY kept
-    assert g.offset_cmds[-1] == {'Z_ADJUST': '0.250000', 'MOVE': '0'}
+    # measured at 0,0,0, then T1's new offset set again (absolute)
+    assert g.offset_cmds[-1] == {'X': '1.000000', 'Y': '-0.500000',
+                                 'Z': '0.450000', 'MOVE': '0'}
     assert den.get_status()['paper_reference'] is True
 
 
