@@ -2815,3 +2815,58 @@ def test_dock_moves_independent_of_offsets(tmp_path, swap):
     n = len(zero) - (2 if target >= 0 else 0)
     assert big[:n] == zero[:n]
     assert len(big) == len(zero)
+
+
+######################################################################
+# USB camera flips
+######################################################################
+
+def test_camera_flip_settings_saved_live(tmp_path):
+    printer, den = make(tmp_path)
+    st = den.get_status()
+    assert (st['camera_flip_x'], st['camera_flip_y']) == (False, False)
+    assert st['settings']['camera_flip_x'] is False
+    printer.gcode.run("DD_SET_CONFIG CAMERA_FLIP_X=True")
+    cfg = read_cfg(nest_path(tmp_path))['dragons_den']
+    assert cfg['camera_flip_x'] == 'True'
+    # display only: applies at once, no restart needed
+    st = den.get_status()
+    assert st['camera_flip_x'] is True and st['settings']['camera_flip_x']
+    assert not den.restart_pending
+    assert 'camera_flip_x' not in st['pending_settings']
+    printer.gcode.run("DD_SET_CONFIG CAMERA_FLIP_Y=True CAMERA_FLIP_X=False")
+    _, den2 = restart_from_file(tmp_path)
+    assert (den2.camera_flip_x, den2.camera_flip_y) == (False, True)
+    # mixed with a restart setting: only that one waits for the restart
+    printer.gcode.run("DD_SET_CONFIG CAMERA_FLIP_X=True PROBE_START_Z=6")
+    assert den.camera_flip_x is True and den.restart_pending
+    assert den.get_status()['pending_settings'] == {'probe_start_z': 6.}
+
+
+@pytest.mark.parametrize('flips', [(False, False), (True, False),
+                                   (False, True), (True, True)])
+def test_camera_offsets_are_physical_whatever_the_flip(tmp_path, flips):
+    """The camera offset is toolhead position minus T0's, in machine
+    coordinates; the flips only mirror the picture."""
+    printer, den = make(tmp_path, tool_count=2, probe_type='usb_camera',
+                        camera_position="150, 20, 10",
+                        camera_flip_x=str(flips[0]),
+                        camera_flip_y=str(flips[1]))
+    setup_tools(printer, den)
+    g = printer.gcode
+    g.run("DD_CALIBRATE_OFFSETS TOOL=0")
+    g.run("DD_JOG X=0.4")                      # centre T0 on the crosshair
+    g.run("DD_JOG Y=-0.2")
+    g.run("DD_CAMERA_SAVE")
+    ref = list(den.state.reference['pos'])
+    g.run("DD_ABORT")
+    g.run("T1")
+    g.run("DD_CALIBRATE_OFFSETS TOOL=1")
+    # T1 shows up 1 mm right and 0.5 mm behind: X+ 1, Y+ 0.5 (the jog
+    # buttons are physical axes)
+    pos = printer.toolhead.get_position()
+    g.run("DD_JOG X=1")
+    g.run("DD_JOG Y=0.5")
+    g.run("DD_CAMERA_SAVE")
+    assert den.state.offsets[1] == approx3([
+        pos[0] + 1 - ref[0], pos[1] + 0.5 - ref[1], pos[2] - ref[2]])

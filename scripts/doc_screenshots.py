@@ -41,7 +41,9 @@ CAMERA_SVG = (
     "<stop offset='1' stop-color='%23333'/></radialGradient></defs>"
     "<rect width='640' height='480' fill='%23202020'/>"
     "<circle cx='328' cy='236' r='70' fill='url(%23g)'/>"
-    "<circle cx='328' cy='236' r='14' fill='%23111'/></svg>")
+    "<circle cx='328' cy='236' r='14' fill='%23111'/>"
+    "<text x='24' y='44' fill='%23888' font-family='sans-serif'"
+    " font-size='22'>CAM</text></svg>")
 
 
 ######################################################################
@@ -191,6 +193,10 @@ def scenarios(tmp):
     p, den = build_printer(os.path.join(tmp, "d"), probe_type='no_probe')
     seat(p, True, {0: True, 1: False, 2: True})
     out['noprobe'] = status(p, den)
+    # Camera flipped horizontally (the "CAM" label shows mirrored)
+    p, den = build_printer(os.path.join(tmp, "f"), camera_flip_x='True')
+    seat(p, True, {0: True, 1: False, 2: True})
+    out['camflip'] = status(p, den)
     # PID tuning T1 at 200 C (the Settings T1 tab shows it live)
     p, den = build_printer(os.path.join(tmp, "e"))
     heat(p, {'extruder1': (187.3, 200.)}, {'hotend_fan1': 1.})
@@ -269,7 +275,7 @@ SHOTS = [
     ("card-tools.png", "main", "card-tools", "dark", {'_width': 520}),
     ("card-hotends.png", "main", "card-hotends", "dark", {}),
     ("card-docks.png", "main", "card-docks", "dark", {}),
-    ("card-offsets.png", "main", "card-offsets", "dark", {}),
+    ("card-offsets.png", "camflip", "card-offsets", "dark", {}),
     ("card-offsets-no-probe.png", "noprobe", "card-offsets", "dark",
      {'_width': 520}),
     ("card-wizard.png", "wizard", "card-prompt", "dark", {}),

@@ -703,7 +703,7 @@ Shown while Klipper's manual probe is active (`DD_PAPER_TEST`, sexball Z). It sh
 
 ### Offset Calibration
 
-![Offset Calibration card](images/card-offsets.png)
+![Offset Calibration card, Flip Horizontal on](images/card-offsets.png)
 
 - **Calibrate Offsets** runs the offset wizard for the selected tool. **Paper Z-Test** measures its Z offset only.
 - With `probe_type: no_probe` the card shows the manual offsets instead, with **Edit offsets** (Settings → `Tn`); the probe controls are hidden:
@@ -712,7 +712,8 @@ Shown while Klipper's manual probe is active (`DD_PAPER_TEST`, sexball Z). It sh
 
 - Only the controls for your `probe_type` are shown. For `usb_camera`:
   - the live camera view with a crosshair and a Z focus circle (slider for its size)
-  - jog in 0.01 / 0.05 / 0.1 / 1 mm steps
+  - **Flip Horizontal (X)** / **Flip Vertical (Y)**: mirror the picture (not the crosshair) so the nozzle moves the way the jog buttons say
+  - jog in 0.01 / 0.05 / 0.1 / 1 mm steps; the buttons are toolhead axes (`X+ ▶` = toolhead X+)
   - **Save** (`DD_CAMERA_SAVE`), active while the wizard waits at the camera step
 
   For sexball and eddy, the card shows that probe's instructions instead.
@@ -1060,8 +1061,11 @@ Run without arguments to pick a tool, or use `DD_CALIBRATE_OFFSETS TOOL=n`. With
 1. Mount an upward-facing USB camera (crowsnest) and set `camera_position` and `camera_url`.
 2. Open the panel's Offset Calibration card, or the standalone page `http://<printer>/server/dragons_den/camera`. That page can also be added in Mainsail as a webcam with service **HTML/iframe**.
 3. Pick the tool and press **Calibrate Offsets**. The nozzle moves over the camera.
-4. Use the jog buttons to center the nozzle on the crosshair, and use Z to focus it to the reference circle.
-5. Press **Save**. The plugin computes the offset from T0 and writes it to `offset_x/y/z` in `[dd_tool Tn]`.
+4. **Check the picture's orientation** (once): press **X+ ▶**; the nozzle should move right on screen. Press **▲ Y+**; it should move up. If it moves the other way, switch on **Flip Horizontal (X)** or **Flip Vertical (Y)** next to the camera view. An upward-facing camera sees the nozzle from below, so its picture is often mirrored. The flips are saved at once (`camera_flip_x` / `camera_flip_y` in `dragonsnest.cfg`, no restart) and apply on the standalone camera page too.
+5. Use the jog buttons to center the nozzle on the crosshair, and use Z to focus it to the reference circle.
+6. Press **Save**. The plugin computes the offset from T0 and writes it to `offset_x/y/z` in `[dd_tool Tn]`.
+
+The flips mirror only the picture: the crosshair and focus circle stay where they are, and the jog buttons always move the toolhead along the axis they name. The saved offset is the toolhead position minus T0's, in machine coordinates, so it is the same whichever flips are on; they only make the screen agree with the buttons.
 
 **Paper Z-Test (`DD_PAPER_TEST`)** measures only a tool's Z offset, with Klipper's manual probe at `paper_test_point`.
 1. Run it for T0 first; that result is the Z reference.
@@ -1108,6 +1112,7 @@ Every nozzle tests the same bed spot, because the tool's XY offset is applied wh
 | `camera_position` | (none) | usb_camera: estimated `x, y, z` with T0 over the lens |
 | `camera_url` | `/webcam/?action=stream` | usb_camera: MJPEG stream shown in the panel |
 | `camera_circle_px` | `60` | usb_camera: default focus circle radius (stream pixels) |
+| `camera_flip_x` / `camera_flip_y` | `False` | usb_camera: mirror the camera picture left-right / top-bottom in the panel (display only, applies at once) |
 | `paper_test_point` | bed center | Bed spot `x, y` for `DD_PAPER_TEST` |
 | `toolhead_sensor_pin` | (none) | Switch that is triggered while a hotend is seated on the toolhead |
 | `toolhead_sensor_enabled` | `True` | `False` keeps the pin but doesn't read the toolhead sensor |

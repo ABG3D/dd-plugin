@@ -512,6 +512,10 @@ class DragonsDen:
         self.camera_url = config.get('camera_url', '/webcam/?action=stream')
         self.camera_circle_px = config.getint('camera_circle_px', 60,
                                               minval=1)
+        # Mirror the camera image in the panel (display only: offsets are
+        # always the toolhead positions, whatever the picture shows)
+        self.camera_flip_x = config.getboolean('camera_flip_x', False)
+        self.camera_flip_y = config.getboolean('camera_flip_y', False)
         # Paper Z-test (Z-only offset by manual probe)
         self.paper_test_point = config.getfloatlist('paper_test_point', None,
                                                     count=2)
@@ -1142,6 +1146,8 @@ class DragonsDen:
             'jog_step': self.jog_step,
             'camera_url': self.camera_url,
             'camera_circle_px': self.camera_circle_px,
+            'camera_flip_x': self.camera_flip_x,
+            'camera_flip_y': self.camera_flip_y,
             'prompt': self._prompt_state,
             'paper_reference': self.state.paper_ref_z is not None,
             'restart_pending': self.restart_pending,
@@ -3298,8 +3304,18 @@ class DragonsDen:
             self._reload_file_sections()
         except (IOError, OSError) as e:
             raise self._error("unable to write %s: %s" % (self.nest.path, e))
+        # Display-only options apply at once; the rest after a restart
+        live = {k for k in values if SETTINGS.get(k, {}).get('live')}
+        for key in live:
+            setattr(self, key, values[key])
+        if live == set(values):
+            self._respond("settings saved to %s (%s)" % (
+                self.nest.path, ", ".join("%s=%s" % kv for kv in
+                                          sorted(text.items()))))
+            return
         self.restart_pending = True
-        self.pending_settings.update(values)
+        self.pending_settings.update({k: v for k, v in values.items()
+                                      if k not in live})
         self._respond("settings saved to %s (%s). RESTART Klipper to apply."
                       % (self.nest.path,
                          ", ".join("%s=%s" % (k, "unset" if v is None else v)
@@ -3343,6 +3359,8 @@ SETTINGS = {
                         'probe': 'usb_camera'},
     'camera_url': {'kind': 'str', 'probe': 'usb_camera'},
     'camera_circle_px': {'kind': 'int', 'min': 1, 'probe': 'usb_camera'},
+    'camera_flip_x': {'kind': 'bool', 'probe': 'usb_camera', 'live': True},
+    'camera_flip_y': {'kind': 'bool', 'probe': 'usb_camera', 'live': True},
 }
 
 

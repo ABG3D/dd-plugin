@@ -104,6 +104,12 @@
   select option { background: rgb(var(--v-theme-surface)); }
   .view { position: relative; background: #000; border-radius: 4px; overflow: hidden; aspect-ratio: 4 / 3; }
   .view img, .view canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  /* Camera flip: only the picture is mirrored, the overlay canvas isn't */
+  .view img.flip-x { transform: scaleX(-1); }
+  .view img.flip-y { transform: scaleY(-1); }
+  .view img.flip-x.flip-y { transform: scale(-1, -1); }
+  .flips { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+  .flips label { display: inline-flex; align-items: center; gap: 4px; }
   .pad { display: grid; grid-template-columns: repeat(3, 62px); gap: 6px; }
   .pad .v-btn { justify-content: center; }
   .zcol { display: grid; gap: 6px; margin-left: 12px; }
@@ -526,12 +532,17 @@
           <img id="stream" alt="USB camera">
           <canvas id="overlay"></canvas>
         </div>
+        <div class="row flips">
+          <label>Flip Horizontal (X) <input type="checkbox" class="v-switch" id="flip-x" data-flip="camera_flip_x"></label>
+          <label>Flip Vertical (Y) <input type="checkbox" class="v-switch" id="flip-y" data-flip="camera_flip_y"></label>
+        </div>
+        <div class="hint">Press X+: the nozzle should move right on screen, Y+: up. If it moves the other way, switch the flip for that axis. The jog buttons always move the toolhead in the axis they name.</div>
         <div class="row"><span class="hint">Jog step (mm)</span><span id="steps"></span></div>
         <div class="row">
           <div class="pad">
-            <span></span><button class="v-btn" data-jog="Y" data-dir="1">Y+</button><span></span>
-            <button class="v-btn" data-jog="X" data-dir="-1">X−</button><span></span><button class="v-btn" data-jog="X" data-dir="1">X+</button>
-            <span></span><button class="v-btn" data-jog="Y" data-dir="-1">Y−</button><span></span>
+            <span></span><button class="v-btn" data-jog="Y" data-dir="1" title="Toolhead Y+ (up on screen)">▲ Y+</button><span></span>
+            <button class="v-btn" data-jog="X" data-dir="-1" title="Toolhead X− (left on screen)">◀ X−</button><span></span><button class="v-btn" data-jog="X" data-dir="1" title="Toolhead X+ (right on screen)">X+ ▶</button>
+            <span></span><button class="v-btn" data-jog="Y" data-dir="-1" title="Toolhead Y− (down on screen)">▼ Y−</button><span></span>
           </div>
           <div class="zcol">
             <button class="v-btn" data-jog="Z" data-dir="1">Z+ away</button>
@@ -1005,6 +1016,12 @@
     $('camera-save').disabled = !(dd.wizard === 'offsets' && dd.wizard_step === 'camera');
     $('camera-save').textContent = dd.wizard_tool >= 0 ? 'Save T' + dd.wizard_tool : 'Save';
 
+    // Camera flips: saved in dragonsnest.cfg, mirrored picture only
+    for (const [k, cls, id] of [['camera_flip_x', 'flip-x', 'flip-x'], ['camera_flip_y', 'flip-y', 'flip-y']]) {
+      const on = !!(dd.settings || {})[k];
+      $('stream').classList.toggle(cls, on);
+      if (document.activeElement !== $(id)) $(id).checked = on;
+    }
     if (!streamSet && dd.probe_type === 'usb_camera') {
       $('stream').src = dd.camera_url;
       $('radius').value = dd.camera_circle_px;
@@ -1130,8 +1147,16 @@
     b.onclick = () => { jogStep = s; document.querySelectorAll('#steps .v-btn').forEach(x => x.classList.toggle('v-btn--active', x === b)); };
     $('steps').appendChild(b);
   }
+  // Jog buttons are physical toolhead axes; with the right flips set they
+  // also match the screen (X+ right, Y+ up), so offsets stay physical
   document.querySelectorAll('[data-jog]').forEach(b => {
     b.onclick = () => gcode('DD_JOG ' + b.dataset.jog + '=' + (Number(b.dataset.dir) * jogStep));
+  });
+  document.querySelectorAll('[data-flip]').forEach(t => {
+    t.onchange = () => {
+      $('stream').classList.toggle(t.id, t.checked);       // at once
+      gcode('DD_SET_CONFIG ' + t.dataset.flip.toUpperCase() + '=' + (t.checked ? 'True' : 'False'));
+    };
   });
   function draw() {
     const c = $('overlay'), img = $('stream');

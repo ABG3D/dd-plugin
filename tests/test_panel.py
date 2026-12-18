@@ -132,7 +132,8 @@ def test_settings_probe_groups():
     assert {k for k, p in groups.items() if p == 'eddy'} == {
         'eddy_xy_target', 'eddy_z_point', 'eddy_probe_method'}
     assert {k for k, p in groups.items() if p == 'usb_camera'} == {
-        'camera_position', 'camera_url', 'camera_circle_px'}
+        'camera_position', 'camera_url', 'camera_circle_px',
+        'camera_flip_x', 'camera_flip_y'}
 
 
 def test_save_settings_adds_missing_section(tmp_path):
@@ -544,15 +545,21 @@ def test_panel_settings_match_module():
                              "dragons_den_panel.html")).read()
     form = html[html.index('<form id="settings"'):html.index('</form>')]
     names = set(re.findall(r'name="([a-z_]+)"', form))
-    # toolhead_sensor_enabled is switched in the Sensors card
-    assert names | {'toolhead_sensor_enabled'} == set(dragons_den.SETTINGS)
+    # toolhead_sensor_enabled is switched in the Sensors card, the camera
+    # flips next to the camera view (live settings)
+    live = {k for k, v in dragons_den.SETTINGS.items() if v.get('live')}
+    assert live == {'camera_flip_x', 'camera_flip_y'}
+    for key in live:
+        assert 'data-flip="%s"' % (key,) in html
+    assert names | {'toolhead_sensor_enabled'} | live == set(
+        dragons_den.SETTINGS)
     groups = {}
     for probe, body in re.findall(
             r'<div data-probe="([a-z_]+)">(.*?)\n        </div>', form, re.S):
         groups[probe] = set(re.findall(r'name="([a-z_]+)"', body))
     expected = {}
     for key, spec in dragons_den.SETTINGS.items():
-        if spec.get('probe'):
+        if spec.get('probe') and not spec.get('live'):
             expected.setdefault(spec['probe'], set()).add(key)
     assert groups == expected
     for probe in dragons_den.PROBE_TYPES:
@@ -667,3 +674,19 @@ def test_panel_per_hotend_temperature_and_pid():
     for k in ('PID_KP', 'PID_KI', 'PID_KD'):
         assert 'data-hw="%s"' % (k,) in html
     assert "DD_PID_CALIBRATE TOOL=" not in html      # the panel uses DD_PID_TUNE
+
+
+def test_panel_camera_flip_controls():
+    html = open(os.path.join(ROOT, "moonraker",
+                             "dragons_den_panel.html")).read()
+    for needle in ["Flip Horizontal (X)", "Flip Vertical (Y)",
+                   ".view img.flip-x { transform: scaleX(-1); }",
+                   ".view img.flip-y { transform: scaleY(-1); }",
+                   "transform: scale(-1, -1)", "'DD_SET_CONFIG ' +",
+                   "X+ ▶", "◀ X−", "▲ Y+", "▼ Y−"]:
+        assert needle in html, needle
+    # only the picture is mirrored, never the crosshair / focus circle
+    assert "canvas.flip" not in html and "#overlay.flip" not in html
+    cam = open(os.path.join(ROOT, "moonraker",
+                            "dragons_den_camera.html")).read()
+    assert "dd.camera_flip_x" in cam and "dd.camera_flip_y" in cam
